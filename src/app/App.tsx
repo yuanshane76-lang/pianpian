@@ -1,3 +1,7 @@
+import { StudyContext, type StudyLaunch } from "../features/study/StudyContext";
+import { StudyDesk } from "../features/study/StudyDesk";
+import { useDesk } from "../features/study/useDesk";
+import { resolveEvidence, type EvidenceRef } from "../domain/evidence";
 import { KnowledgeBatch, saveBatch, type BatchLog } from "../features/wiki/KnowledgeBatch";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, Settings2, X } from "lucide-react";
@@ -78,7 +82,7 @@ import { addLiteraturePaper, upgradeLiteraturePaperWithPdf, type LiteraturePaper
 import type { ResearchAgentImportReceipt, ResearchAgentPaperSummary } from "../services/researchAgentProtocol";
 import { UpdateCenter } from "../features/settings/UpdateCenter";
 
-type AppView = "library" | "reader" | "research" | "wiki";
+type AppView = "library" | "reader" | "research" | "wiki" | "study";
 const WORKSPACE_CONTEXT: PaperRecord = {
   id: "research-workspace", title: "研究工作区", authors: [], year: null, sourcePath: "",
   importedAt: "", groupId: DEFAULT_GROUP_ID, favorite: false, blocks: 0, blockData: [],
@@ -110,6 +114,7 @@ export default function App() {
   const [papers, setPapers] = useState<PaperRecord[]>(() => loadPapers());
   const [groups, setGroups] = useState<LibraryGroup[]>(() => loadGroups());
   const [view, setView] = useState<AppView>("library");
+  const study = useDesk();
   const [selectedPaperId, setSelectedPaperId] = useState<string | null>(papers[0]?.id ?? null);
   // 阅读器多标签：打开顺序即标签顺序，选中项即 selectedPaperId。
   const [readerTabs, setReaderTabs] = useState<string[]>([]);
@@ -938,6 +943,7 @@ export default function App() {
     if (paper.originalId) await deleteOriginalPdf(paper.originalId);
     queuedImports.current.delete(paperId);
     importQueue.forgetPaper(paperId);
+    study.forget(paperId);
     setPapers((current) => removePaper(current, paperId));
     setLibraryWiki(current => current.error ? current : { ...current, pages: removeWikiPaper(current.pages, paperId) });
     setWikiKnowledgeFailures(current => { const next = { ...current }; delete next[paperId]; return next; });
@@ -1699,12 +1705,58 @@ export default function App() {
     canJump={(source) => Boolean(findWordbookSource(source))} onJump={handleWordbookJump}
     onRetry={() => { const next = loadWordbook(); wordbookRef.current = next; setWordbook(next); setWordbookWriteError(null); }} /> : null;
 
+  function compare(launch?:StudyLaunch) {
+    stopBatch();
+    invalidateAnalysisRequests();
+    study.enter(launch);
+    setActionError(null);
+    setView("study");
+  }
+  function openEvidence(ref:EvidenceRef) {
+    const current = resolveEvidence(ref,papers);
+    const target = papers.find(item=>item.id===current.paperId);
+    if(current.status!=="located" || !target || !canOpenPaper(target,pipelineStates[target.id])) {
+      setActionError("原文已经变化或尚未就绪，请核对文献。"); return;
+    }
+    if(view==="study") study.setReturning(true);
+    openReaderPaper(current.paperId,current.blockId);
+  }
+  async function attachFullText(id:string, file:File) {
+    const ref=papersRef.current.find(p=>p.id===id);
+    if (!ref || !file.name.toLowerCase().endsWith(".pdf")) throw Error("请选择对应的 PDF 原件。");
+    const result=await saveIncoming(file,false);
+    if(ref.recordType==="reference" && !result.duplicateOf) {
+      const patch=(p:PaperRecord)=>p.id===result.paperId ?
+        {...p,authors:ref.authors,year:ref.year,doi:ref.doi,groupId:ref.groupId,abstract:ref.abstract} : p;
+      papersRef.current=papersRef.current.map(patch);
+      setPapers(current=>current.map(patch));
+    }
+    return result.paperId;
+  }
+  const studyActions = {compare, backToStudy:study.returning};
+  if (view==="study") return <>{storageWarning}{settingsDialog}{wordbookDialog}{updateCenter}
+    {actionError && <div role="alert" className="storage-warning">{actionError}
+      <button onClick={()=>setActionError(null)}>关闭</button></div>}
+    <StudyDesk papers={papers} state={study.desk} change={study.change} storageError={study.storageError}
+      identity={serviceIdentity} model={serviceSettings[serviceSettings.aiProvider].model}
+      available={availability.available} onSettings={()=>setSettingsOpen(true)}
+      onRegister={record=>{
+        const result=addLiteraturePaper(papersRef.current,record);
+        if(!result.duplicate) {
+          if(!savePapers(result.papers)) throw Error("书目保存失败，请检查可用空间。");
+          papersRef.current=result.papers;
+          setPapers(result.papers);
+        }
+        return result.id;
+      }}
+      onJump={openEvidence} onAttach={attachFullText} onBack={()=>setView("library")}/>
+  </>;
   if (view === "research") {
     const parsedCount = papers.filter((item) => canOpenPaper(item, pipelineStates[item.id])).length;
-    return <>{storageWarning}{settingsDialog}{wordbookDialog}{updateCenter}<main className="research-workspace">
+    return <>{storageWarning}{settingsDialog}{wordbookDialog}{updateCenter}<StudyContext.Provider value={studyActions}><main className="research-workspace">
       <header className="research-workspace-header"><button type="button" className="back-button" onClick={() => setView("library")}><ArrowLeft size={17} />返回文献库</button><div><Pianpian /><strong>和篇篇聊聊</strong></div><button type="button" className="icon-button" aria-label="服务配置" onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button></header>
       <div className="research-workspace-body"><aside className="research-workspace-context"><Pianpian variant="reading" /><span className="eyebrow">你的论文阅读伙伴</span><h1>每篇论文，<br />都有个伴。</h1><p>把问题告诉篇篇，一起翻翻文献库、对照原文，再把收获整理成笔记。不受首页选中论文影响。</p><div className="research-context-stat"><strong>{papers.length}</strong><span>本地文献</span><strong>{parsedCount}</strong><span>已就绪论文</span></div><div className="research-workspace-tip"><strong>证据范围</strong><p>已解析论文可读取正文与定位引用。<br />未解析条目仅提供元数据，不作为全文证据。<br />全库与单篇对话分别保存。</p></div></aside><div className="research-workspace-chat"><ResearchAssistant scope="library" paper={WORKSPACE_CONTEXT} library={papers} onAddPaper={handleAddLiterature} available={availability.available} configurationRevision={serviceSettings.revision} onOpenSettings={() => setSettingsOpen(true)} onJump={() => {}} onJumpPaper={(paperId, blockId) => { const target = papers.find((item) => item.id === paperId); if (!target || !canOpenPaper(target, pipelineStates[paperId])) return; openReaderPaper(paperId, blockId); }} /></div></div>
-    </main></>;
+    </main></StudyContext.Provider></>;
   }
 
   if (view === "wiki") {
@@ -1751,7 +1803,7 @@ export default function App() {
         {settingsDialog}
         {wordbookDialog}
         {updateCenter}
-        <ReaderView
+        <StudyContext.Provider value={studyActions}><ReaderView
           key={selectedPaper.id}
           readerTabs={readerTabs.map((id) => {
             const tabPaper = papers.find((item) => item.id === id);
@@ -1841,7 +1893,7 @@ export default function App() {
             invalidateAnalysisRequests();
             setParagraphReadingMode(mode);
           }}
-        />
+        /></StudyContext.Provider>
       </>
     );
   }
@@ -1852,7 +1904,7 @@ export default function App() {
       {settingsDialog}
       {wordbookDialog}
       {updateCenter}
-      <LibraryView
+      <StudyContext.Provider value={studyActions}><LibraryView
         onOpenResearch={() => setView("research")}
         onOpenWiki={() => setView("wiki")} wikiPageCount={libraryWiki.pages.length}
         papers={visiblePapers}
@@ -1882,7 +1934,7 @@ export default function App() {
         pipelineStates={pipelineStates}
         mineruConfigured={serviceSettings.mineru.configured}
         importing={importing}
-      />
+      /></StudyContext.Provider>
     </>
   );
 }

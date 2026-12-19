@@ -386,3 +386,18 @@ describe("paper wiki requests", () => {
     expect(user).not.toContain("A".repeat(401));
   });
 });
+
+it("only sends study blocks and the user's chosen dimensions to the active model", async () => {
+  for (const provider of ["deepseek", "aliyun"]) {
+    const settings = { ...DEFAULT, aiProvider:provider,[provider]:{...DEFAULT[provider],apiKey:"synthetic"} };
+    const http=vi.fn().mockResolvedValue(sseResponse('{"choices":[{"delta":{"content":"{}"}}]}'));
+    await callModel(settings,{operation:"comparison",question:"能否直接比较",dimensions:["样本与时间"],
+      paper:{ id:"a",title:"one",authors:["Private"],sourcePath:"hidden",
+        blockData:[{id:"tail",pageNumber:661,kind:"table",text:"last row"}] }},http);
+    const prompt=JSON.parse(http.mock.calls[0][1].body).messages[1].content;
+    expect(prompt).toContain("样本与时间");
+    expect(prompt).toContain("last row");
+    expect(prompt).not.toContain("hidden");
+    expect(prompt).not.toContain("Private");
+  }
+});

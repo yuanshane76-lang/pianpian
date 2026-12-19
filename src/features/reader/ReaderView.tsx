@@ -1,3 +1,6 @@
+import { StudyContext } from "../study/StudyContext";
+import { Columns2, NotebookPen } from "lucide-react";
+import { useContext } from "react";
 import { ArrowLeft, BookMarked, Check, LoaderCircle, Network, PanelLeftClose, PanelRightClose, Search, Settings2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { getDocumentOutline, type DocumentBlock } from "../../domain/documentBlocks";
@@ -108,6 +111,7 @@ function fitPanelWidths(
 }
 
 export function ReaderView(props: ReaderViewProps) {
+  const study = useContext(StudyContext);
   const { paper, selectedBlock, answer, isBusy, onBack, onSelectBlock, onTranslate, onAsk, onOpenSettings, actionError } = props;
   const blocks = paper.blockData ?? [];
   const defaultPanelWidths = useMemo(getDefaultReaderPanelWidths, []);
@@ -351,6 +355,8 @@ export function ReaderView(props: ReaderViewProps) {
         <button className="back-button" onClick={onBack} type="button"><ArrowLeft size={17} />返回文献库</button>
         <div className="reader-title"><strong>{paper.title}</strong></div>
         <div className="reader-toolbar">
+          {study && <button className="study-return" type="button" onClick={()=>study.compare(study.backToStudy?undefined:{include:paper.id})}><Columns2 size={15}/>{study.backToStudy?"返回对比":"加入对比"}</button>}
+          {study?.notes && <button className="icon-button" aria-label="研究笔记" title="研究笔记" onClick={study.notes}><NotebookPen size={16}/></button>}
           <button type="button" className="wordbook-button" aria-label="打开单词表" title="单词表" onClick={props.onOpenWordbook}><BookMarked size={17} /><span>单词表</span><small>{props.wordbookCount ?? 0}</small></button>
           <button className="icon-button" aria-label={leftOpen ? "收起目录" : "展开目录"} onClick={toggleOutline}><PanelLeftClose size={17} /></button>
           <button ref={assistantToggleRef} className="icon-button" aria-label={rightOpen ? "收起助手" : "展开助手"} onClick={toggleAssistant}><PanelRightClose size={17} /></button>

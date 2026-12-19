@@ -837,3 +837,41 @@ describe("user-directed knowledge extraction", () => {
     expect(jobs).toHaveLength(1);
   });
 });
+
+it("runs only selected texts, keeps successful columns and reopens the same anchored cell", async()=>{
+  const second={...paper,id:"b",originalId:"second",sourcePath:"local://other",title:"Other paper"};
+  const meta={...paper,id:"c",originalId:"",sourcePath:"ref://meta",title:"Metadata only",recordType:"reference",blockData:[],blocks:0};
+  const {container,jobs}=await mount(paper,true,[second,meta as typeof paper],{libraryOnly:true,mineruStatus:{state:"done"}});
+  const click=async(label:string) => {
+    const node = Array.from(container.querySelectorAll<HTMLElement>("button,input")).find(el=>
+      el.getAttribute("aria-label")===label || el.textContent?.trim()===label);
+    if(!node) throw Error("Missing "+label+" in "+container.textContent?.slice(0,240));
+    await act(async()=>node.click());
+  };
+  const finish=async(index:number)=> {
+    const req=jobs[index].request;
+    const item={dimension:"方法",statement:req.paper.id==="b"?"乙文方法":"甲文方法",value:"Attention",
+      paperId:req.paper.id,quote:"The model uses attention.",blockId:"paragraph-a"};
+    await act(async()=>jobs[index].finish(JSON.stringify({facts:[item]})));
+  };
+  await click("文献对比");
+  for(const p of [paper,second,meta])await click(p.title);
+  await click("查看对比");
+  await click("核对范围并提取");
+  expect(container.textContent).toContain("预计 2 次");
+  expect(jobs).toHaveLength(0);
+  await click("确认提取");
+  await finish(0);
+  await act(async()=>jobs[1].fail(Error("超时")));
+  expect(container.textContent).toContain("甲文方法");
+  await click("重试此篇");await click("确认提取");
+  await finish(2);
+  expect(jobs.map(j=>j.request.paper.id)).toEqual([paper.id,"b","b"]);
+  await click("Other paper · 方法");await click("打开原页");
+  expect(container.querySelector(".reader-title")?.textContent).toContain("Other paper");
+  await click("返回对比");
+  expect(container.querySelector(".study-source")?.textContent).toContain("乙文方法");
+  await click("左移 Other paper");await click("核对范围并提取");
+  expect(container.textContent).toContain("预计 0 次");
+  expect(jobs).toHaveLength(3);
+});

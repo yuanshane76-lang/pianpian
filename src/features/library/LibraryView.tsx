@@ -1,3 +1,6 @@
+import { StudyContext } from "../study/StudyContext";
+import { Columns2, NotebookPen } from "lucide-react";
+import { useContext } from "react";
 import { hasPageBounds } from "../../domain/pdfLayout";
 import { ImportButton, ImportReceipt } from "./ImportReceipt";
 import type { ImportHandler, ImportQueue } from "../../app/useImportQueue";
@@ -76,6 +79,7 @@ export function LibraryView({
   onOpenResearch,
   onOpenWiki, wikiPageCount,
 }: LibraryViewProps) {
+  const study = useContext(StudyContext);
   const [editing, setEditing] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [groupToDelete, setGroupToDelete] = useState<LibraryGroup | null>(null);
@@ -128,7 +132,10 @@ export function LibraryView({
   return (
     <>
       <div className="workspace-shell">
-        <div className="library-global-tools">{onOpenResearch ? <button type="button" className="wordbook-button" aria-label="问问篇篇" onClick={onOpenResearch}><Pianpian /><span>问问篇篇</span></button> : null}{onOpenWiki ? <button type="button" className="wordbook-button" aria-label="打开论文知识库" title="跨论文的概念与方法汇聚" onClick={onOpenWiki}><Waypoints size={17} /><span>知识库</span><small>{wikiPageCount ?? 0}</small></button> : null}<button type="button" className="wordbook-button" aria-label="打开单词表" title="单词表" onClick={onOpenWordbook}><BookMarked size={17} /><span>单词表</span><small>{wordbookCount ?? 0}</small></button></div>
+        <div className="library-global-tools">
+          {study && <button type="button" className="wordbook-button" aria-label="文献对比" onClick={()=>study.compare()}><Columns2 size={16}/><span>文献对比</span></button>}
+          {study?.notes && <button type="button" className="wordbook-button" aria-label="研究笔记" onClick={study.notes}><NotebookPen size={16}/><span>笔记</span></button>}
+          {onOpenResearch ? <button type="button" className="wordbook-button" aria-label="问问篇篇" onClick={onOpenResearch}><Pianpian /><span>问问篇篇</span></button> : null}{onOpenWiki ? <button type="button" className="wordbook-button" aria-label="打开论文知识库" title="跨论文的概念与方法汇聚" onClick={onOpenWiki}><Waypoints size={17} /><span>知识库</span><small>{wikiPageCount ?? 0}</small></button> : null}<button type="button" className="wordbook-button" aria-label="打开单词表" title="单词表" onClick={onOpenWordbook}><BookMarked size={17} /><span>单词表</span><small>{wordbookCount ?? 0}</small></button></div>
         <LibrarySidebar activeFilter={filter} groups={groups} onFilterChange={onFilterChange} onCreateGroup={() => setCreatingGroup(true)} onDeleteGroup={(group) => { setGroupDeleteError(""); setGroupToDelete(group); }} onOpenSettings={onOpenSettings} />
         <PaperList
           papers={papers}
