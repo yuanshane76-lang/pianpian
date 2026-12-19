@@ -342,7 +342,7 @@ export default function App() {
       let saved = false;
       try {
         if (isBusy || importing || activeParsing.current.size || activeUploads.current.size || wordbookRef.current.error ||
-            storageError || study.storageError || notebook.hasStorageError() || libraryWiki.error) throw new Error("仍有任务或未恢复的存储错误");
+            study.storageError || notebook.hasStorageError() || libraryWiki.error || !saveLibraryWiki(libraryWiki.pages)) throw new Error("仍有任务或未恢复的存储错误");
         const snapshot: Record<string, string> = {
           "zhiyan-workbench.papers.v1": JSON.stringify(papersRef.current),
           "zhiyan-workbench.groups.v1": JSON.stringify(groups),
@@ -355,13 +355,14 @@ export default function App() {
           window.localStorage.setItem(key, value);
           if (window.localStorage.getItem(key) !== value) throw new Error("记录保存未完成");
         }
+        setStorageError(false);
         saved = true;
       } catch { setStorageError(true); }
       void bridge.invoke("zhiyan:update:saved", { requestId, saved }).catch(() => {
         setActionError("更新前保存确认失败，请稍后重试。当前程序没有执行安装。");
       });
     });
-  }, [groups, analysisCache, isBusy, importing, storageError, study.storageError, libraryWiki.error]);
+  }, [groups, analysisCache, isBusy, importing, study.storageError, libraryWiki]);
 
   useEffect(() => {
     selectedPaperIdRef.current = selectedPaperId;
