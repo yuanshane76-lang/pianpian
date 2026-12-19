@@ -1,3 +1,4 @@
+import { KnowledgeBatch, saveBatch, type BatchLog } from "../features/wiki/KnowledgeBatch";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, Settings2, X } from "lucide-react";
 import { Pianpian } from "../brand/Pianpian";
@@ -63,7 +64,7 @@ import { extractAcademicVocabulary, type AcademicTerm } from "../domain/vocabula
 import { academicTermKey, addWordbookTerm, resolveWordbookSourceBlock, type WordbookSource, type WordbookEntry } from "../domain/wordbook";
 import { loadWordbook, saveWordbook } from "../services/wordbook";
 import { loadLibraryWiki, saveLibraryWiki } from "../services/libraryWiki";
-import { ingestPaperWikiPages } from "../domain/libraryWiki";
+import { ingestPaperWikiPages, removeWikiPaper } from "../domain/libraryWiki";
 import { LibraryWikiView } from "../features/wiki/LibraryWikiView";
 import { WordbookDialog } from "../features/reader/WordbookDialog";
 import { LibraryView } from "../features/library/LibraryView";
@@ -321,17 +322,6 @@ export default function App() {
     if (libraryWiki.error) return; // 读取失败时不回写，避免覆盖原有知识库
     if (!saveLibraryWiki(libraryWiki.pages)) setStorageError(true);
   }, [libraryWiki]);
-
-  // 打开知识库时按论文列表逐篇补提取（缓存命中零调用）；新论文解析完成后
-  // 在知识库视图内自动跟上，也可通过头部按钮手动触发。
-  const readyWikiPaperIds = papers
-    .filter((paper) => (paper.blockData ?? []).length)
-    .map((paper) => paper.id)
-    .join(",");
-  useEffect(() => {
-    if (view !== "wiki") return;
-    void ensureLibraryWikiKnowledge();
-  }, [view, readyWikiPaperIds]);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -945,6 +935,8 @@ export default function App() {
     invalidateAnalysisRequests();
     if (paper.originalId) await deleteOriginalPdf(paper.originalId);
     setPapers((current) => removePaper(current, paperId));
+    setLibraryWiki(current => current.error ? current : { ...current, pages: removeWikiPaper(current.pages, paperId) });
+    setWikiKnowledgeFailures(current => { const next = { ...current }; delete next[paperId]; return next; });
     setReaderTabs((current) => {
       const next = current.filter((id) => id !== paperId);
       // 删除的是后台标签时，若它恰好是当前激活项的邻居焦点，无需特殊处理；激活项由下方逻辑处理。
@@ -1137,7 +1129,9 @@ export default function App() {
     const documentSignature = getDocumentSourceSignature(paper.blockData ?? []);
     const outputs: Record<ParagraphOperation, string> = { translate: "", explain: "", insight: "", vocabulary: "" };
     const pending: ParagraphOperation[] = [];
-    for (const operation of PARAGRAPH_OPERATIONS) {
+    const deck = paper.readingMode === "deck" || (paper.sourceFormat && paper.sourceFormat !== "pdf");
+    const operations: ParagraphOperation[] = deck ? ["explain"] : PARAGRAPH_OPERATIONS;
+    for (const operation of operations) {
       const cacheIdentity = buildParagraphCacheIdentity(paper.id, block, operation, identity, documentSignature, paragraphReadingMode);
       const cached = getCachedAnalysis(analysisCache, cacheIdentity.key)?.value ??
         (paragraphReadingMode === "standard" && operation === "translate" ? translations[paragraphResultKey(paper.id, signature)]
@@ -1496,107 +1490,82 @@ export default function App() {
     }
   }
 
-  // 论文库级知识库与单篇思维导图解耦：数据源是论文列表本身。
-  // 打开知识库时逐篇提取（wiki-knowledge，自有缓存协议），本地判重合并入库。
   const [wikiKnowledgeProgress, setWikiKnowledgeProgress] = useState<{ done: number; total: number } | null>(null);
   const [wikiKnowledgeFailures, setWikiKnowledgeFailures] = useState<Record<string, string>>({});
-  const activeKnowledgePapers = useRef(new Set<string>());
-  const knowledgeGeneratingRef = useRef(false);
+  const [wikiPreview, setWikiPreview] = useState<"new" | "failed" | null>(null);
+  const currentBatch = useRef<BatchLog | null>(null);
 
-  async function ensurePaperKnowledge(paper: { id: string; title: string; blockData?: DocumentBlock[] }, force: boolean, requestId: number) {
-    const blocks = paper.blockData ?? [];
-    if (!blocks.length || activeKnowledgePapers.current.has(paper.id)) return;
-    activeKnowledgePapers.current.add(paper.id);
-    setWikiKnowledgeFailures((current) => {
-      if (!current[paper.id]) return current;
-      const next = { ...current };
-      delete next[paper.id];
-      return next;
-    });
-    try {
-      const documentSignature = getDocumentSourceSignature(blocks);
-      const cacheIdentity = buildWikiKnowledgeCacheIdentity({
-        paperId: paper.id,
-        serviceIdentity: serviceIdentityRef.current,
-        documentSignature,
+  function eligibleWikiPapers() {
+    return papers.filter(p => canOpenPaper(p, pipelineStates[p.id]) && p.blockData?.length)
+      .filter(p => wikiPreview !== "failed" || Object.hasOwn(wikiKnowledgeFailures, p.id))
+      .map(paper => {
+        const signature = getDocumentSourceSignature(paper.blockData!);
+        const identity = buildWikiKnowledgeCacheIdentity({ paperId: paper.id, serviceIdentity, documentSignature: signature });
+        const cached = Boolean(getCachedAnalysis(analysisCache, identity.key));
+        return { id: paper.id, title: paper.title, cached, error: wikiKnowledgeFailures[paper.id], paper, signature, identity };
       });
-      let value: string | null = null;
-      if (!force) {
-        const cached = getCachedAnalysis(analysisCache, cacheIdentity.key);
-        if (cached) value = cached.value;
-      }
-      const fromCache = value !== null;
-      if (value === null) {
-        value = await requestAnalysis({ operation: "wiki-knowledge", paper: paper as PaperRecord }, () => undefined, { concurrent: true });
-      }
-      if (analysisRequestIdRef.current !== requestId) return;
-      const parsed = parseKnowledgeEntries(value, blocks);
-      setLibraryWiki((current) => current.error ? current : {
-        ...current,
-        pages: ingestPaperWikiPages(current.pages, {
-          paperId: paper.id,
-          paperTitle: paper.title,
-          contentSignature: documentSignature,
-          points: parsed.entries,
-        }).pages,
-      });
-      if (!fromCache) {
-        setAnalysisCache((current) => {
-          const next = new Map(current);
-          setCachedAnalysis(next, {
-            key: cacheIdentity.key,
-            paperId: paper.id,
-            scopeId: cacheIdentity.scopeId,
-            operation: "wiki-knowledge",
-            sourceSignature: cacheIdentity.sourceSignature,
-            value,
-            createdAt: new Date().toISOString(),
-          });
-          return next;
-        });
-      }
-    } catch (error) {
-      const failure = error as { name?: unknown; message?: unknown } | null;
-      if (analysisRequestIdRef.current === requestId && failure?.name !== "AbortError") {
-        setWikiKnowledgeFailures((current) => ({
-          ...current,
-          [paper.id]: typeof failure?.message === "string" ? failure.message : "知识提取失败，请重试",
-        }));
-      }
-    } finally {
-      activeKnowledgePapers.current.delete(paper.id);
-    }
   }
 
-  async function ensureLibraryWikiKnowledge(force = false) {
-    if (knowledgeGeneratingRef.current) return;
-    const papersWithBlocks = papersRef.current
-      .filter((paper) => (paper.blockData ?? []).length)
-      .filter((paper) => force || !getCachedAnalysis(
-        analysisCache,
-        buildWikiKnowledgeCacheIdentity({
-          paperId: paper.id,
-          serviceIdentity: serviceIdentityRef.current,
-          documentSignature: getDocumentSourceSignature(paper.blockData ?? []),
-        }).key,
-      ));
-    if (!papersWithBlocks.length) return;
-    if (!getAnalysisAvailability(serviceSettingsRef.current).available) return; // 未配置模型时只用已有缓存
+  function stopBatch() {
+    setWikiPreview(null);
+    if (!currentBatch.current) return;
+    currentBatch.current.stopped = true;
+    if (!saveBatch(currentBatch.current)) setStorageError(true);
+    currentBatch.current = null;
+    invalidateAnalysisRequests();
+    setWikiKnowledgeProgress(null);
+  }
+
+  async function runKnowledge(ids: string[]) {
+    if (currentBatch.current || !wikiPreview || libraryWiki.error || !availability.available) return;
+    const queue = eligibleWikiPapers().filter(item => !item.cached && ids.includes(item.id));
+    const batch: BatchLog = { time: new Date().toISOString(), requested: [], successful: [], failed: [], stopped: false };
     const requestId = analysisRequestIdRef.current;
-    knowledgeGeneratingRef.current = true;
-    setWikiKnowledgeProgress({ done: 0, total: papersWithBlocks.length });
-    let done = 0;
-    const queue = [...papersWithBlocks];
-    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
-      while (queue.length && analysisRequestIdRef.current === requestId) {
-        const paper = queue.shift()!;
-        try { await ensurePaperKnowledge(paper, force, requestId); } catch { /* 失败已记录 */ }
-        done += 1;
-        if (analysisRequestIdRef.current === requestId) setWikiKnowledgeProgress({ done, total: papersWithBlocks.length });
+    const live = () => alive.current && currentBatch.current === batch &&
+      requestId === analysisRequestIdRef.current && serviceIdentityRef.current === serviceIdentity;
+    currentBatch.current = batch;
+    const total = queue.length;
+    setWikiPreview(null);
+    setWikiKnowledgeProgress({ done: 0, total });
+    await Promise.all(Array.from({ length: Math.min(3, total) }, async () => {
+      while (queue.length && live()) {
+        const { id, paper, signature, identity } = queue.shift()!;
+        const unchanged = () => getDocumentSourceSignature(papersRef.current.find(p => p.id === id)?.blockData ?? []) === signature;
+        if (!unchanged()) continue;
+        batch.requested.push(id);
+        try {
+          const value = await requestAnalysis({ operation: "wiki-knowledge", paper }, () => undefined, { concurrent: true });
+          if (!live() || !unchanged()) return;
+          const parsed = parseKnowledgeEntries(value, paper.blockData!);
+          setLibraryWiki(current => current.error ? current : {
+            ...current, pages: ingestPaperWikiPages(current.pages, {
+              paperId: id, paperTitle: paper.title, contentSignature: signature, points: parsed.entries,
+            }).pages,
+          });
+          setAnalysisCache(current => {
+            const next = new Map(current);
+            setCachedAnalysis(next, { ...identity, paperId: id, operation: "wiki-knowledge", value, createdAt: new Date().toISOString() });
+            return next;
+          });
+          setWikiKnowledgeFailures(current => {
+            const next = { ...current }; delete next[id]; return next;
+          });
+          batch.successful.push(id);
+        } catch (error) {
+          if (!live()) return;
+          const reason = error instanceof Error ? error.message : "知识提取失败，请重试";
+          setWikiKnowledgeFailures(current => ({ ...current, [id]: reason }));
+          batch.failed.push(id);
+        }
+        if (live()) setWikiKnowledgeProgress({ done: batch.successful.length + batch.failed.length, total });
       }
     }));
-    knowledgeGeneratingRef.current = false;
-    if (analysisRequestIdRef.current === requestId) setWikiKnowledgeProgress(null);
+    if (currentBatch.current === batch) {
+      batch.stopped = !live();
+      if (!saveBatch(batch)) setStorageError(true);
+      currentBatch.current = null;
+      setWikiKnowledgeProgress(null);
+    }
   }
 
   async function ensurePartTree(part: WikiPart, force: boolean, requestId: number) {
@@ -1739,19 +1708,31 @@ export default function App() {
         pages={libraryWiki.pages}
         progress={wikiKnowledgeProgress}
         failures={Object.keys(wikiKnowledgeFailures).length ? wikiKnowledgeFailures : null}
-        onRetryFailed={() => void ensureLibraryWikiKnowledge(true)}
-        onExtractNew={() => void ensureLibraryWikiKnowledge(false)}
-        canJump={(paperId) => {
+        onRetryFailed={() => setWikiPreview("failed")}
+        onExtractNew={() => setWikiPreview("new")}
+        onStop={stopBatch}
+        onPagesChange={pages => setLibraryWiki(current => current.error ? current : { ...current, pages })}
+        canJump={(paperId, citation, signature) => {
           const target = papers.find((item) => item.id === paperId);
-          return Boolean(target && canOpenPaper(target, pipelineStates[paperId]));
+          if (!target || !canOpenPaper(target, pipelineStates[paperId])) return false;
+          if (!citation) return true;
+          const block = target.blockData?.find(b => b.id === citation.blockId);
+          return Boolean(block && citation.quote && citation.paperId === target.id &&
+            getDocumentSourceSignature(target.blockData!) === signature && block.pageNumber === citation.pageNumber &&
+            block.text.replace(/\s+/g, " ").includes(citation.quote));
         }}
         onJump={(paperId, blockId) => {
           const target = papers.find((item) => item.id === paperId);
           if (!target || !canOpenPaper(target, pipelineStates[paperId])) return;
+          stopBatch();
           openReaderPaper(paperId, blockId);
         }}
-        onBack={() => setView("library")}
+        onBack={() => { stopBatch(); setView("library"); }}
       />
+      {wikiPreview && <KnowledgeBatch retry={wikiPreview === "failed"} items={eligibleWikiPapers()}
+        available={availability.available} model={serviceSettings[serviceSettings.aiProvider].model}
+        onClose={() => setWikiPreview(null)} onRun={ids => void runKnowledge(ids)}
+        onSettings={() => { setWikiPreview(null); setSettingsOpen(true); }} />}
     </>;
   }
 
