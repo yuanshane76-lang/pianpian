@@ -550,13 +550,12 @@ export function parseKnowledgeEntries(text: string, blocks: DocumentBlock[]): { 
       locatable: anchors.length > 0,
     });
   }
-  const deduped = mergeDuplicateEntries(entries);
-  if (!deduped.entries.length) throw new Error("模型没有返回知识条目，请重试");
-  if (!deduped.entries.some((entry) => entry.locatable)) throw new Error("模型没有给出可用的原文锚点，请重试");
-  stats.total = deduped.entries.length;
-  stats.locatable = deduped.entries.filter((entry) => entry.locatable).length;
-  stats.mergedDuplicates = deduped.merged;
-  return { entries: deduped.entries, stats };
+  // 保留每条有独立说法的证据。标题近似不等于同一术语，库级聚合才按原句归集。
+  if (!entries.length) throw new Error("模型没有返回知识条目，请重试");
+  if (!entries.some((entry) => entry.locatable)) throw new Error("模型没有给出可用的原文锚点，请重试");
+  stats.total = entries.length;
+  stats.locatable = entries.filter((entry) => entry.locatable).length;
+  return { entries, stats };
 }
 
 export function buildWikiKnowledgeCacheIdentity(options: {

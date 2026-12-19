@@ -54,11 +54,13 @@ describe("library wiki ingest", () => {
     expect(page.aliases).toEqual([]); // 归一后与标题同名，不需要别名
     expect(Object.keys(page.occurrences)).toEqual(["p1", "p2"]);
 
-    // 近似但归一后不同的标题会记为别名；既有页标题保持不变。
+    // 近似名称保留两页，确认前只建议关联。
     const aliased = ingest(second.pages, "p3", "Attention Mechanisms", "method");
-    const attention = ingest(aliased.pages, "p4", "Attention Mechanism", "method").pages
-      .find((item) => item.title === "Attention Mechanisms")!;
-    expect(attention.aliases).toContain("Attention Mechanism");
+    const attention = ingest(aliased.pages, "p4", "Attention Mechanism", "method").pages;
+    const plural = attention.find((item) => item.title === "Attention Mechanisms")!;
+    const singular = attention.find((item) => item.title === "Attention Mechanism")!;
+    expect(plural.aliases).toEqual([]);
+    expect(buildLibraryWikiIndex(attention).related[plural.id]).toContain(singular.id);
 
     // 同一篇论文的不同部分再次提到同一概念：同签名累加，不覆盖。
     const third = ingest(second.pages, "p1", "检索增强生成", "concept", { statement: "另一种说法", blockIds: ["b9"] });
