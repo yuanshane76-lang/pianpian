@@ -1,0 +1,47 @@
+{
+  "A": {
+    "title": "Daily Signals", "year": 2020,
+    "blocks": [
+      ["method",1,"paragraph","We estimate ordinary least squares (OLS) on US equities from 2010 to 2019. News sentiment available before the close predicts next-day returns."],
+      ["test",1,"paragraph","We use 2018 and 2019 as a held-out test period. Our metric is the slope with a two-sided t-test at 5%."],
+      ["result",2,"table","Table 1. Out-of-sample slope: +0.21, p = 0.012. The association is significantly positive."],
+      ["limit",2,"paragraph","The study excludes delisted stocks, which may introduce survivorship bias."]
+    ],
+    "expect": "方法和结果分开，两页不同；次日，正向。"
+  },
+  "B": {
+    "title": "Monthly Signals", "year": 2021,
+    "blocks": [
+      ["method",1,"paragraph","We estimate ordinary least squares on US equities from 2010 to 2019. Monthly aggregated news sentiment available at month end predicts next-month returns."],
+      ["test",1,"paragraph","We use 2018 and 2019 as a held-out test period. Our metric is the slope with a two-sided t-test at 5%."],
+      ["result",2,"table","Table 1. Out-of-sample slope: -0.17, p = 0.021. The association is significantly negative."]
+    ],
+    "expect":"次月与 A 的次日不可直接比较，method 和 result 同名不串篇。"
+  },
+  "C": {
+    "title": "Sentiment Evidence Register", "authors":["Example C"], "year":2022, "doi":"10.0000/pianpian.fixture.c",
+    "blocks":[], "expect":"仅元数据，无正文事实。"
+  },
+  "D": {
+    "title": "Daily Signals Revisited", "year": 2023,
+    "blocks": [
+      ["method",1,"paragraph","We estimate ordinary least squares (OLS) on US equities from 2010 to 2019. News sentiment available before the close predicts next-day returns."],
+      ["test",1,"paragraph","We use 2018 and 2019 as a held-out test period. Our metric is the slope with a two-sided t-test at 5%."],
+      ["result",2,"table","Table 1. Out-of-sample slope: -0.19, p = 0.014. The association is significantly negative."]
+    ],
+    "expect":"与 A 检验条件相同，结果方向相反。"
+  },
+  "E": {
+    "title":"Cross-market Signals", "year":2024,
+    "blocks":[
+      ["method",1,"paragraph","We extend the method of Daily Signals (Example A, 2020) to Japanese equities. We apply ordinary least squares to the 2010 to 2019 panel."],
+      ["test",1,"paragraph","We study news sentiment available before the close and next-day returns in a held-out sample."],
+      ["result",2,"paragraph","The association is positive but statistically inconclusive."]
+    ],
+    "expect":"引用并拓展 A 至日本市场。删除方法段后不可保留扩展关系。"
+  },
+  "F": {
+    "title":"Market Signals Review","year":2025,"abstract":"The abstract reviews news sentiment in emerging markets.",
+    "blocks":[],"expect":"仅摘要，不能推定具体方法。"
+  }
+}
