@@ -60,6 +60,11 @@ async function createLocalPiSession({ service, tools, emit, cwd = process.cwd(),
     read_current_paper: Type.Object({ paperId: optionalText(200), query: optionalText(300), page: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false }),
     search_library: Type.Object({ query: Type.String({ minLength: 1, maxLength: 300 }) }, { additionalProperties: false }),
     search_literature: Type.Object({ query: Type.String({ minLength: 1, maxLength: 300 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })) }, { additionalProperties: false }),
+    find_similar_papers: Type.Object({
+      title: optionalText(300),
+      doi: optionalText(120),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+    }, { additionalProperties: false }),
     search_web: Type.Object({
       query: Type.String({ minLength: 1, maxLength: 128 }),
       count: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
@@ -76,7 +81,10 @@ async function createLocalPiSession({ service, tools, emit, cwd = process.cwd(),
       title: Type.String({ minLength: 1, maxLength: 200 }), markdown: Type.String({ minLength: 1, maxLength: 60000 }),
     }, { additionalProperties: false }),
   };
-  const customTools = tools.map((tool) => ({ ...tool, parameters: schemas[tool.name] }));
+  const customTools = tools.map((tool) => {
+    if (!Object.hasOwn(schemas, tool.name)) throw new Error(`研究工具 ${tool.name} 缺少参数定义`);
+    return { ...tool, parameters: schemas[tool.name] };
+  });
   const sessionManager = pi.SessionManager.inMemory(cwd);
   // Replay text, never historical tool calls or approvals. Bound the model context
   // independently of the complete, locally retained display history.
