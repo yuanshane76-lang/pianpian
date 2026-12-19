@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld("zhiyan", {
       "zhiyan:agent:abort",
       "zhiyan:agent:approve",
       "zhiyan:agent:save-document",
+      "zhiyan:agent:export-notebook",
     ]);
     if (!allowedChannels.has(channel)) {
       throw new Error(`Unsupported IPC channel: ${channel}`);

@@ -1,3 +1,4 @@
+import { hasPageBounds } from "../../domain/pdfLayout";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DocumentBlock } from "../../domain/documentBlocks";
 import type { CSSProperties } from "react";
@@ -31,7 +32,7 @@ function groupSlides(blocks: DocumentBlock[]): Slide[] {
 
 function boxStyle(block: DocumentBlock): CSSProperties | null {
   const bbox = block.bbox;
-  if (!bbox || bbox.length < 4) return null;
+  if (!bbox || !hasPageBounds(block)) return null;
   const [x0, y0, x1, y1] = bbox;
   return {
     left: `${Math.max(0, x0 * 100)}%`,
@@ -99,7 +100,7 @@ export function DeckView({ paper, selectedBlockId, navigationTarget, readingPage
 
   function blockIntersects(block: DocumentBlock, rect: DOMRect, canvasRect: DOMRect): boolean {
     const bbox = block.bbox;
-    if (!bbox || bbox.length < 4) return false;
+    if (!bbox || !hasPageBounds(block)) return false;
     const [x0, y0, x1, y1] = bbox;
     const bx0 = canvasRect.left + x0 * canvasRect.width;
     const by0 = canvasRect.top + y0 * canvasRect.height;
@@ -201,7 +202,9 @@ export function DeckView({ paper, selectedBlockId, navigationTarget, readingPage
           >
             <SlideContent block={block} images={images} />
           </div>)}
-          {loose.length ? <div className="deck-loose">
+        </div>
+        {loose.length ? <div className="deck-loose" style={{ background: "var(--surface)", color: "var(--ink)" }}>
+            <strong style={{ fontSize: 12, color: "var(--muted-strong)" }}>未定位内容 · {loose.length} 处，缺少有效坐标，按原文顺序列出</strong>
             {loose.map((block) => <div
               key={block.id}
               className={`deck-block deck-${block.kind} ${isSelected(block) ? "is-selected" : ""}`}
@@ -218,8 +221,7 @@ export function DeckView({ paper, selectedBlockId, navigationTarget, readingPage
             >
               <SlideContent block={block} images={images} />
             </div>)}
-          </div> : null}
-        </div>
+        </div> : null}
         <header className="deck-slide-head"><span>第 {slide.page} 页</span><span>/ {slides.length}</span></header>
       </section>;
     })}

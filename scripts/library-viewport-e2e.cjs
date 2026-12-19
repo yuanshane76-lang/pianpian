@@ -3,6 +3,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 if (process.versions.electron) {
+  require("./quiet-window.cjs").quietDesktop();
   const { app } = require("electron");
   app.setPath("userData", process.env.ZHIYAN_VIEWPORT_USER_DATA);
   app.setPath("sessionData", path.join(app.getPath("userData"), "session"));

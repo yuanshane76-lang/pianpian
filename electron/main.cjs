@@ -11,6 +11,7 @@ const { registerAiStreamHandlers } = require("./ai-stream-ipc.cjs");
 const { createDocumentStore } = require("./document-store.cjs");
 const { createDocumentTasks } = require("./document-tasks.cjs");
 const { createLiteratureImports } = require("./literature-imports.cjs");
+const { exportNotebook } = require("./notebook-export.cjs");
 const { registerResearchAgentHandlers } = require("./research-agent-ipc.cjs");
 const { createConversationStore } = require("./research-conversations.cjs");
 const { createLibraryPaperReader } = require("./research-library.cjs");
@@ -99,6 +100,7 @@ app.whenReady().then(() => {
     try { return await handler(...args); } finally { desktopOperations--; }
   });
   secureHandle("zhiyan:ping", () => ({ ok: true, at: new Date().toISOString() }));
+  secureHandle("zhiyan:agent:export-notebook", (input) => exportNotebook(dialog, input));
   secureHandle("zhiyan:agent:save-document", async (input) => {
     if (typeof input?.title !== "string" || input.title.length > 200 ||
         typeof input?.markdown !== "string" || !input.markdown || input.markdown.length > 60000) {

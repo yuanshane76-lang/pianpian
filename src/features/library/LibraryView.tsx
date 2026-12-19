@@ -1,4 +1,10 @@
-import { AlertTriangle, ArrowUpRight, BookMarked, FilePlus2, FolderOpen, Pencil, Sparkles, Trash2, Waypoints } from "lucide-react";
+import { StudyContext } from "../study/StudyContext";
+import { Columns2, NotebookPen } from "lucide-react";
+import { useContext } from "react";
+import { hasPageBounds } from "../../domain/pdfLayout";
+import { ImportButton, ImportReceipt } from "./ImportReceipt";
+import type { ImportHandler, ImportQueue } from "../../app/useImportQueue";
+import { AlertTriangle, ArrowUpRight, BookMarked, FilePlus2, Pencil, Sparkles, Trash2, Waypoints } from "lucide-react";
 import { Pianpian } from "../../brand/Pianpian";
 import { useState } from "react";
 import { DEFAULT_GROUP_NAME, type LibraryGroup, type PaperMetadataPatch, type PaperRecord } from "../../domain/library";
@@ -27,14 +33,17 @@ interface LibraryViewProps {
   onFilterChange: (filter: string) => void;
   onQueryChange: (query: string) => void;
   onSelect: (paperId: string) => void;
-  onImport: (file: File) => Promise<void>;
+  onImport: ImportHandler;
+  importQueue?: ImportQueue;
+  allPapers?: PaperRecord[];
   onOpenReader: () => void;
   onStartMineru: (paperId: string) => void;
   onToggleFavorite: (paperId: string) => void;
   onUpdateMetadata: (paperId: string, patch: PaperMetadataPatch) => void;
   onCreateGroup: (name: string) => LibraryGroup;
   onDeleteGroup: (groupId: string) => Promise<void>;
-  onDelete: (paperId: string) => Promise<void>;
+  onDelete: (paperId: string, keepExcerpts?:boolean) => Promise<void>;
+  hasNotebookSource?: (id:string)=>boolean;
   onOpenSettings: () => void;
   pipelineStates: Record<string, PaperPipelineState>;
   mineruConfigured: boolean;
@@ -54,6 +63,8 @@ export function LibraryView({
   onQueryChange,
   onSelect,
   onImport,
+  importQueue,
+  allPapers,
   onOpenReader,
   onStartMineru,
   onToggleFavorite,
@@ -67,8 +78,9 @@ export function LibraryView({
   importing,
   onOpenWordbook, wordbookCount,
   onOpenResearch,
-  onOpenWiki, wikiPageCount,
+  onOpenWiki, wikiPageCount, hasNotebookSource,
 }: LibraryViewProps) {
+  const study = useContext(StudyContext);
   const [editing, setEditing] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [groupToDelete, setGroupToDelete] = useState<LibraryGroup | null>(null);
@@ -76,6 +88,7 @@ export function LibraryView({
   const [deletingGroup, setDeletingGroup] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [keep, setKeep] = useState(true);
   const [deleting, setDeleting] = useState(false);
 
   async function confirmDelete() {
@@ -83,7 +96,8 @@ export function LibraryView({
     setDeleting(true);
     setDeleteError("");
     try {
-      await onDelete(selectedPaper.id);
+      if (hasNotebookSource?.(selectedPaper.id)) await onDelete(selectedPaper.id,keep);
+      else await onDelete(selectedPaper.id);
       setDeleteConfirmOpen(false);
     } catch (error) {
       setDeleteError(error instanceof Error ? error.message : "删除失败，请稍后重试。");
@@ -112,6 +126,8 @@ export function LibraryView({
   const selectedReady = selectedPaper
     ? canOpenPaper(selectedPaper, pipelineStates[selectedPaper.id])
     : false;
+  const hasLooseBlocks = selectedReady && selectedPaper?.sourceFormat !== "pdf"
+    && selectedPaper?.blockData?.some(block => !hasPageBounds(block));
   const selectedActive = selectedPaper
     ? getLibraryPreparation(selectedPaper, pipelineStates[selectedPaper.id], mineruConfigured).active
     : false;
@@ -119,7 +135,10 @@ export function LibraryView({
   return (
     <>
       <div className="workspace-shell">
-        <div className="library-global-tools">{onOpenResearch ? <button type="button" className="wordbook-button" aria-label="问问篇篇" onClick={onOpenResearch}><Pianpian /><span>问问篇篇</span></button> : null}{onOpenWiki ? <button type="button" className="wordbook-button" aria-label="打开论文知识库" title="跨论文的概念与方法汇聚" onClick={onOpenWiki}><Waypoints size={17} /><span>知识库</span><small>{wikiPageCount ?? 0}</small></button> : null}<button type="button" className="wordbook-button" aria-label="打开单词表" title="单词表" onClick={onOpenWordbook}><BookMarked size={17} /><span>单词表</span><small>{wordbookCount ?? 0}</small></button></div>
+        <div className="library-global-tools">
+          {study && <button type="button" className="wordbook-button" aria-label="文献对比" onClick={()=>study.compare()}><Columns2 size={16}/><span>文献对比</span></button>}
+          {study?.notes && <button type="button" className="wordbook-button" aria-label="研究笔记" onClick={study.notes}><NotebookPen size={16}/><span>笔记</span></button>}
+          {onOpenResearch ? <button type="button" className="wordbook-button" aria-label="问问篇篇" onClick={onOpenResearch}><Pianpian /><span>问问篇篇</span></button> : null}{onOpenWiki ? <button type="button" className="wordbook-button" aria-label="打开论文知识库" title="跨论文的概念与方法汇聚" onClick={onOpenWiki}><Waypoints size={17} /><span>知识库</span><small>{wikiPageCount ?? 0}</small></button> : null}<button type="button" className="wordbook-button" aria-label="打开单词表" title="单词表" onClick={onOpenWordbook}><BookMarked size={17} /><span>单词表</span><small>{wordbookCount ?? 0}</small></button></div>
         <LibrarySidebar activeFilter={filter} groups={groups} onFilterChange={onFilterChange} onCreateGroup={() => setCreatingGroup(true)} onDeleteGroup={(group) => { setGroupDeleteError(""); setGroupToDelete(group); }} onOpenSettings={onOpenSettings} />
         <PaperList
           papers={papers}
@@ -129,6 +148,8 @@ export function LibraryView({
           onDismissError={onDismissError}
           onQueryChange={onQueryChange}
           onImport={onImport}
+          receipt={importQueue && <ImportReceipt queue={importQueue} papers={allPapers ?? papers} states={pipelineStates}
+            configured={mineruConfigured} onSelect={onSelect} onParse={onStartMineru} onConfigure={onOpenSettings} />}
           onSelect={onSelect}
           onToggleFavorite={onToggleFavorite}
           onStartMineru={onStartMineru}
@@ -175,33 +196,19 @@ export function LibraryView({
                     <ArrowUpRight size={17} />
                     {selectedPaper.recordType === "reference" ? "全文待导入" : selectedReady ? "打开阅读" : "等待解析完成"}
                   </button>
-                  <label className="secondary-button">
-                    <FolderOpen size={17} />
-                    导入 PDF
-                    <input
-                      accept="application/pdf,.pdf,.pptx,.ppt"
-                      hidden
-                      disabled={importing}
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        if (file) onImport(file);
-                        event.currentTarget.value = "";
-                      }}
-                      type="file"
-                    />
-                  </label>
+                  <ImportButton onImport={onImport} />
                   <button className="secondary-button" aria-label="编辑文献" onClick={() => setEditing(true)} type="button">
                     <Pencil size={16} />
                     编辑信息
                   </button>
-                  <button className="danger-button" aria-label="删除文献" onClick={() => { setDeleteError(""); setDeleteConfirmOpen(true); }} type="button">
+                  <button className="danger-button" aria-label="删除文献" onClick={() => { setDeleteError(""); setKeep(true); setDeleteConfirmOpen(true); }} type="button">
                     <Trash2 size={16} />
                     删除文献
                   </button>
                 </div>
                 <div className="detail-note">
                   <Sparkles size={16} />
-                  <span>{selectedPaper.recordType === "reference" ? "文献条目保存在本机，当前未下载或上传全文。" : selectedReady ? "AI 分析按需生成，结果会按内容签名缓存在本地。" : "导入后自动上传到 MinerU 解析，会使用你的账号额度；原始 PDF 保存在本机。"}</span>
+                  <span>{selectedPaper.recordType === "reference" ? "文献条目保存在本机，当前未下载或上传全文。" : hasLooseBlocks ? "有内容缺少坐标，可在对应幻灯片下方查看未定位内容。" : selectedReady ? "AI 分析按需生成，结果会按内容签名缓存在本地。" : "原件保存在本机。配置 MinerU 后会自动上传解析，消耗账号额度。"}</span>
                 </div>
               </div>
             </>
@@ -209,22 +216,9 @@ export function LibraryView({
             <div className="detail-empty">
               <Pianpian variant="reading" />
               <h2>{papers.length ? "今天，我们一起读哪篇？" : "每篇论文，都有个伴。"}</h2>
-              <p>{papers.length ? "从左侧选择一篇文献，篇篇陪你读。" : "导入第一篇 PDF，让篇篇陪你读明白。"}</p>
+              <p>{papers.length ? "从左侧选择一篇文献，篇篇陪你读。" : "支持多选 PDF、PPTX 和 PPT，也可以拖入左侧列表。"}</p>
               {!papers.length ? (
-                <label className="secondary-button">
-                  <FolderOpen size={17} />
-                  导入第一篇 PDF
-                  <input
-                    accept="application/pdf,.pdf,.pptx,.ppt"
-                    hidden
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (file) onImport(file);
-                      event.currentTarget.value = "";
-                    }}
-                    type="file"
-                  />
-                </label>
+                <ImportButton onImport={onImport} />
               ) : null}
             </div>
           )}
@@ -267,6 +261,8 @@ export function LibraryView({
             <div className="delete-dialog-icon"><AlertTriangle size={22} /></div>
             <h2>删除这篇文献？</h2>
             <p>将从文献库移除《{selectedPaper.title}》，同时删除本机保存的原始 PDF、解析资产和这篇论文的 AI 缓存。此操作不可撤销。</p>
+            {hasNotebookSource?.(selectedPaper.id) && <label><input type="checkbox" checked={keep} onChange={e=>setKeep(e.target.checked)}/>
+              在笔记中保留原文摘录，标注来源已删除。取消勾选将一并移除对应摘录，保留个人写作。历史对话和已导出文件不受影响。</label>}
             {deleteError ? <p className="settings-error" role="alert">{deleteError}</p> : null}
             <div className="detail-actions">
               <button className="secondary-button" type="button" disabled={deleting} onClick={() => setDeleteConfirmOpen(false)}>取消</button>

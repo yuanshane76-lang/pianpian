@@ -1,7 +1,8 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { randomUUID, createHash } = require("node:crypto");
-const STORAGE_KEYS = ["papers", "groups", "wordbook", "analysis", "appearance"].map((key) => `zhiyan-workbench.${key}.v1`);
+const STORAGE_KEYS = ["papers", "groups", "wordbook", "analysis", "appearance",
+  "study", "notebooks", "imports", "library-wiki", "extractions", "relation-reviews"].map((key) => `zhiyan-workbench.${key}.v1`);
 
 function validateStorageSnapshot(storage) {
   if (!storage || typeof storage !== "object" || Array.isArray(storage)) throw new Error("无法读取本地记录，更新已停止。" );

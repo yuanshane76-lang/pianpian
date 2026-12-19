@@ -1,4 +1,6 @@
-import { FilePlus2, FileText, Heart, Search, X } from "lucide-react";
+import { ImportButton } from "./ImportReceipt";
+import type { ImportHandler } from "../../app/useImportQueue";
+import { FileText, Heart, Search, X } from "lucide-react";
 import type { PaperRecord } from "../../domain/library";
 import { canOpenPaper, type PaperPipelineState } from "../../domain/pipeline";
 import { PaperPreparation } from "./PaperPreparation";
@@ -11,7 +13,8 @@ interface PaperListProps {
   /** 关闭导入/操作失败提示；不传则提示条不可手动关闭。 */
   onDismissError?: () => void;
   onQueryChange: (query: string) => void;
-  onImport: (file: File) => Promise<void>;
+  onImport: ImportHandler;
+  receipt?: React.ReactNode;
   onSelect: (paperId: string) => void;
   onToggleFavorite: (paperId: string) => void;
   onStartMineru: (paperId: string) => void;
@@ -33,13 +36,12 @@ export function PaperList({
   onStartMineru,
   pipelineStates,
   mineruConfigured,
-  importing,
+  receipt,
 }: PaperListProps) {
   return (
     <section className="paper-list-panel" onDragOver={(event) => event.preventDefault()} onDrop={(event) => {
       event.preventDefault();
-      const file = event.dataTransfer.files[0];
-      if (file && !importing) void onImport(file);
+      void onImport(Array.from(event.dataTransfer.files));
     }}>
       <div className="panel-heading">
         <div>
@@ -48,21 +50,7 @@ export function PaperList({
         </div>
         <div className="paper-list-actions">
           <span className="result-count">{papers.length} 篇</span>
-          <label className="import-button">
-            <FilePlus2 size={16} />
-            <span>{importing ? "正在保存文件…" : "导入文件"}</span>
-            <input
-              accept="application/pdf,.pdf"
-              hidden
-              disabled={importing}
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) onImport(file);
-                event.currentTarget.value = "";
-              }}
-              type="file"
-            />
-          </label>
+          <ImportButton onImport={onImport} primary />
         </div>
       </div>
 
@@ -77,8 +65,9 @@ export function PaperList({
         />
       </label>
 
-      <p className="library-import-hint">导入后自动上传到 MinerU 解析，完成后即可阅读。</p>
+      <p className="library-import-hint">{mineruConfigured ? "导入后自动上传到 MinerU 解析，会使用账号额度。" : "原件先保存在本机。配置 MinerU 后自动上传解析，会使用账号额度。"}</p>
 
+      {receipt}
       {errorMessage ? (
         <div className="import-error" role="alert">
           <span className="import-error-text">{errorMessage}</span>
@@ -93,7 +82,7 @@ export function PaperList({
           <div className="empty-list">
             <FileText size={24} />
             <p>暂时没有文献</p>
-            <span>调整搜索条件，或导入 PDF 开始阅读。</span>
+            <span>调整搜索条件，或导入 PDF、PPTX、PPT 开始阅读。</span>
           </div>
         ) : (
           papers.map((paper) => {

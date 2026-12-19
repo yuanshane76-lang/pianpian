@@ -1,4 +1,4 @@
-import { isNearDuplicateTitle, type WikiAnchor, type WikiEntryKind } from "./paperWiki";
+import type { WikiAnchor, WikiEntryKind } from "./paperWiki";
 
 /**
  * 论文库级知识库（化用 Obsidian）：概念/方法页跨论文聚合，每条论述带原文块锚点。
@@ -32,7 +32,10 @@ export interface LibraryWikiPage {
   kind: WikiEntryKind;
   title: string;
   aliases: string[];
-  /** 临时定义：取自最近一篇论文的论述；跨论文定义由后续阶段由模型撰写。 */
+  /** v1 未保存原始词条归属的合并页，仅供人工复核。 */
+  needsReview?: boolean;
+  /** 只在用户确认合并后保留各成员，禁止递归嵌套。 */
+  members?: LibraryWikiPage[];
   summary: string;
   occurrences: Record<string, LibraryWikiOccurrence>;
   updatedAt: string;
@@ -58,104 +61,175 @@ export interface LibraryWikiIngestResult {
   mergedPages: number;
 }
 
+
+/** 保留运算符和变体后缀。近似匹配只用于展示建议。 */
 export function libraryWikiNormalize(value: string): string {
-  return value.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+  return value.normalize("NFC").toLowerCase().trim().replace(/[。！？!?，,；;]+$/gu, "")
+    .replace(/(?<=[\p{Script=Han}])\s+(?=[\p{Script=Han}])/gu, "").replace(/\s+/gu, " ");
 }
 
 export function libraryWikiPageId(title: string): string {
-  return libraryWikiNormalize(title).slice(0, 60) || "untitled";
-}
-
-/** 与既有页判重：id 相等、标题/别名归一相等或近似标题；命中即“扩展而非新建”。 */
-function findExistingPage(pages: LibraryWikiPage[], title: string): LibraryWikiPage | null {
-  const normalized = libraryWikiNormalize(title);
-  if (!normalized) return null;
-  for (const page of pages) {
-    if (page.id === libraryWikiPageId(title)) return page;
-    if (libraryWikiNormalize(page.title) === normalized) return page;
-    if (page.aliases.some((alias) => libraryWikiNormalize(alias) === normalized)) return page;
-    if (isNearDuplicateTitle(page.title, title)) return page;
-    if (page.aliases.some((alias) => isNearDuplicateTitle(alias, title))) return page;
-  }
-  return null;
+  return libraryWikiNormalize(title) || "untitled";
 }
 
 function uniqueId(pages: LibraryWikiPage[], base: string): string {
+  const taken = new Set(pages.flatMap((p) => members(p).map((m) => m.id)));
   let id = base;
   let suffix = 2;
-  const taken = new Set(pages.map((page) => page.id));
-  while (taken.has(id)) {
-    id = `${base}-${suffix}`;
-    suffix += 1;
-  }
+  while (taken.has(id)) id = `${base}-${suffix++}`;
   return id;
 }
 
-/**
- * 论文 wiki 的 concept/method 支撑点并入库级知识库：
- * 命中既有页则合并该论文的论述与锚点（同签名幂等、签名变化替换），否则建新页。
- */
+function members(page: LibraryWikiPage): LibraryWikiPage[] {
+  return page.members ?? [page];
+}
+
+/** 不把最近一篇论文的发现显示为所有论文的共同结论。 */
+function summarize(page: LibraryWikiPage): LibraryWikiPage {
+  const sorted = Object.values(page.occurrences).sort((a, b) => a.paperId.localeCompare(b.paperId, "en"));
+  const summary = sorted.length > 1
+    ? `共 ${sorted.length} 篇论文涉及此主题，请逐篇核对论述与原文。`
+    : sorted[0]?.statements.join(" · ") || page.summary;
+  return { ...page, summary, occurrences: Object.fromEntries(sorted.map((o) => [o.paperId, o])) };
+}
+
+function combineOccurrences(previous: LibraryWikiOccurrence | undefined, fresh: LibraryWikiOccurrence) {
+  if (!previous || previous.contentSignature !== fresh.contentSignature) return fresh;
+  const citations = new Map([...previous.citations, ...fresh.citations].map((c) => [c.blockId, c]));
+  return {
+    ...fresh,
+    statements: [...new Set([...previous.statements, ...fresh.statements])],
+    citations: [...citations.values()],
+  };
+}
+
+/** 人工合并只改展示，保留原始成员及各自的引用。即使两词出自同一篇论文，也可完整拆回。 */
+function group(parts: LibraryWikiPage[]): LibraryWikiPage {
+  const [first, ...rest] = parts;
+  if (!rest.length) return first;
+  const occurrences = { ...first.occurrences };
+  for (const member of rest) {
+    for (const value of Object.values(member.occurrences)) {
+      occurrences[value.paperId] = combineOccurrences(occurrences[value.paperId], value);
+    }
+  }
+  const aliases = [...new Set(parts.flatMap((p) => [p.title, ...p.aliases]))].filter((title) => title !== first.title);
+  return summarize({ ...first, aliases, occurrences, members: parts, needsReview: parts.some((m) => m.needsReview),
+    updatedAt: parts.map((p) => p.updatedAt).sort().at(-1)! });
+}
+
+export function mergeWikiPages(pages: LibraryWikiPage[], primaryId: string, otherId: string): LibraryWikiPage[] {
+  const first = pages.find((p) => p.id === primaryId);
+  const other = pages.find((p) => p.id === otherId);
+  if (!first || !other || first === other || first.kind !== other.kind || first.needsReview || other.needsReview) return pages;
+  const merged = group([...members(first), ...members(other)]);
+  return pages.filter((p) => p !== other).map((p) => p === first ? merged : p);
+}
+
+export function splitWikiPage(pages: LibraryWikiPage[], id: string): LibraryWikiPage[] {
+  return pages.flatMap((page) => page.id === id ? members(page) : [page]);
+}
+
+export function confirmWikiPage(pages: LibraryWikiPage[], id: string): LibraryWikiPage[] {
+  return pages.map((page) => page.id === id ? { ...page, needsReview: false } : page);
+}
+
+/** 旧库没有记录原始词与论文的对应关系，只能在用户指明后按论文拆开。 */
+export function detachWikiPaper(pages: LibraryWikiPage[], id: string, paperId: string, name: string): LibraryWikiPage[] {
+  const page = pages.find((p) => p.id === id);
+  const title = name.trim();
+  if (!page || page.members || !title || !page.occurrences[paperId] || Object.keys(page.occurrences).length < 2) return pages;
+  const { [paperId]: detached, ...kept } = page.occurrences;
+  const updatedAt = new Date().toISOString();
+  const remaining = summarize({ ...page, updatedAt, occurrences: kept, summary: page.title,
+    aliases: page.aliases.filter((alias) => libraryWikiNormalize(alias) !== libraryWikiNormalize(title)) });
+  const separate = summarize({
+    id: uniqueId(pages, libraryWikiPageId(title)), kind: page.kind, title, aliases: [], summary: title,
+    occurrences: { [paperId]: detached }, updatedAt, needsReview: false,
+  });
+  return pages.flatMap((p) => p === page ? [remaining, separate] : [p]);
+}
+
+export function removeWikiPaper(pages: LibraryWikiPage[], paperId: string): LibraryWikiPage[] {
+  return pages.flatMap((page) => {
+    if (!page.occurrences[paperId]) return [page];
+    const parts = members(page).flatMap((p) => {
+      if (!p.occurrences[paperId]) return [p];
+      const { [paperId]: removed, ...occurrences } = p.occurrences;
+      return Object.keys(occurrences).length ? [summarize({ ...p, occurrences, summary: p.title })] : [];
+    });
+    return parts.length ? [group(parts)] : [];
+  });
+}
+
+/** 同名、同类型才自动归集。每篇文献的 ID 与版本分别校验，显式合并后仍更新原来的成员。 */
 export function ingestPaperWikiPages(pages: LibraryWikiPage[], source: LibraryWikiIngestSource): LibraryWikiIngestResult {
   const now = new Date().toISOString();
-  const next = pages.map((page) => ({ ...page, occurrences: { ...page.occurrences } }));
+  const next = [...pages];
   let createdPages = 0;
   let mergedPages = 0;
-
   for (const point of source.points) {
-    if (!LIBRARY_PAGE_KINDS.includes(point.kind)) continue;
     const title = point.title.trim();
-    if (!title || !point.anchors.length) continue;
-    const existing = findExistingPage(next, title);
-    const page = existing ?? {
-      id: uniqueId(next, libraryWikiPageId(title)),
-      kind: point.kind,
-      title,
-      aliases: [],
-      summary: point.statement ?? title,
-      occurrences: {},
-      updatedAt: now,
+    if (!LIBRARY_PAGE_KINDS.includes(point.kind) || !title || !point.anchors.length) continue;
+    const key = libraryWikiNormalize(title);
+    const matches = next.flatMap(members).filter((p) => p.kind === point.kind && libraryWikiNormalize(p.title) === key);
+    const existing = matches.find((p) => p.occurrences[source.paperId]) ?? matches[0];
+    const occurrence: LibraryWikiOccurrence = {
+      paperId: source.paperId, paperTitle: source.paperTitle, contentSignature: source.contentSignature,
+      generatedAt: now, statements: point.statement ? [point.statement] : [],
+      citations: point.anchors.map(({ blockId, pageNumber, quote }) => ({
+        paperId: source.paperId, paperTitle: source.paperTitle, blockId, pageNumber, quote,
+      })),
     };
     if (!existing) {
-      next.push(page);
-      createdPages += 1;
+      next.push(summarize({
+        id: uniqueId(next, libraryWikiPageId(title)), kind: point.kind, title, aliases: [],
+        occurrences: { [source.paperId]: occurrence }, updatedAt: now, summary: title, needsReview: false,
+      }));
+      createdPages++;
     } else {
-      mergedPages += 1;
-      if (libraryWikiNormalize(existing.title) !== libraryWikiNormalize(title)
-        && !existing.aliases.some((alias) => libraryWikiNormalize(alias) === libraryWikiNormalize(title))) {
-        page.aliases = [...existing.aliases, title];
-      }
+      const entry = combineOccurrences(existing.occurrences[source.paperId], occurrence);
+      const updated = summarize({ ...existing, updatedAt: now,
+        occurrences: { ...existing.occurrences, [source.paperId]: entry } });
+      const i = next.findIndex((page) => members(page).includes(existing));
+      next[i] = group(members(next[i]).map((p) => p === existing ? updated : p));
+      mergedPages++;
     }
-
-    const previous = page.occurrences[source.paperId];
-    const freshCitations = point.anchors.slice(0, 2).map((anchor) => ({
-      paperId: source.paperId,
-      paperTitle: source.paperTitle,
-      blockId: anchor.blockId,
-      pageNumber: anchor.pageNumber,
-      quote: anchor.quote,
-    }));
-    if (previous?.contentSignature === source.contentSignature) {
-      // 同一次生成的不同部分都提到该概念：累加论述与锚点而不是互相覆盖。
-      const statements = [...previous.statements];
-      if (point.statement && !statements.includes(point.statement)) statements.push(point.statement);
-      const seenBlocks = new Set(previous.citations.map((citation) => citation.blockId));
-      const citations = [...previous.citations, ...freshCitations.filter((citation) => !seenBlocks.has(citation.blockId))]
-        .slice(0, 4);
-      page.occurrences[source.paperId] = { ...previous, statements, citations };
-    } else {
-      page.occurrences[source.paperId] = {
-        paperId: source.paperId,
-        paperTitle: source.paperTitle,
-        contentSignature: source.contentSignature,
-        generatedAt: now,
-        statements: point.statement ? [point.statement] : [],
-        citations: freshCitations,
-      };
-    }
-    page.updatedAt = now;
-    page.summary = point.statement ?? page.summary;
   }
-  return { pages: next, createdPages, mergedPages };
+  // 重新解析后，未再提到的旧词条不保留已失效的引文。
+  const current = next.flatMap((page) => {
+    if (!page.occurrences[source.paperId]) return [page];
+    const parts = members(page).flatMap((p) => {
+      const occurrence = p.occurrences[source.paperId];
+      return occurrence && occurrence.contentSignature !== source.contentSignature
+        ? removeWikiPaper([p], source.paperId) : [p];
+    });
+    return parts.length ? [group(parts)] : [];
+  });
+  return { pages: current, createdPages, mergedPages };
+}
+
+/** 只在阅读块原句中查找明确的别名。模型转述、词表和标题相似度不能替代原句。 */
+export function wikiAliasEvidence(left: LibraryWikiPage, right: LibraryWikiPage): LibraryWikiCitation | undefined {
+  if (left.kind !== right.kind || left.id === right.id) return undefined;
+  const quotes = [left, right].flatMap((p) => Object.values(p.occurrences)).flatMap((o) => o.citations)
+    .filter((c) => /[（(]|简称|又称|即|also known as/i.test(c.quote));
+  if (!quotes.length) return undefined;
+  const escape = (s: string) => s.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  const pair = (first: string, second: string) =>
+    `${/^\p{Script=Han}/u.test(first) ? "" : "(?<![A-Za-z0-9+#-])"}${escape(first)}\\s*(?:[（(]\\s*${escape(second)}\\s*[）)]|(?:简称|又称|即|also known as)\\s*${escape(second)}(?![\\p{L}\\p{N}+#-]))`;
+  const definition = new RegExp(`${pair(left.title, right.title)}|${pair(right.title, left.title)}`, "iu");
+  return quotes.find((c) => definition.test(c.quote));
+}
+
+export function wikiSuggestions(page: LibraryWikiPage, index: LibraryWikiIndex) {
+  const similar = new Set(index.related[page.id]);
+  return index.pages.filter((other) => other.kind === page.kind && page.id !== other.id)
+    .flatMap((other) => {
+      const evidence = wikiAliasEvidence(page, other);
+      return evidence || similar.has(other.id) || titleAffinity(page, other) >= 0.8
+        ? [{ other, evidence }] : [];
+    }).sort((a, b) => Number(Boolean(b.evidence)) - Number(Boolean(a.evidence)));
 }
 
 export interface LibraryWikiIndex {
@@ -170,10 +244,8 @@ export interface LibraryWikiIndex {
 }
 
 function pageText(page: LibraryWikiPage): string {
-  return [
-    page.summary,
-    ...Object.values(page.occurrences).flatMap((occurrence) => occurrence.statements),
-  ].join("\n");
+  // 没有论述时摘要可能只是标题，不能由此把 "Transformer-XL" 误判为论文提及 "Transformer"。
+  return Object.values(page.occurrences).flatMap((o) => o.statements).join("\n");
 }
 
 function titleBigrams(value: string): Set<string> {
@@ -203,9 +275,9 @@ function titleAffinity(left: { title: string; kind: string }, right: { title: st
  * 此外标题近似的同类页面（包含或相似度 ≥ 0.3）互为“关联”，把不同论文的星群桥接起来。
  */
 export function buildLibraryWikiIndex(pages: LibraryWikiPage[]): LibraryWikiIndex {
-  const links: Record<string, string[]> = {};
-  const backlinks: Record<string, string[]> = {};
-  const related: Record<string, string[]> = {};
+  const links: Record<string, string[]> = Object.create(null);
+  const backlinks: Record<string, string[]> = Object.create(null);
+  const related: Record<string, string[]> = Object.create(null);
   for (const page of pages) {
     links[page.id] = [];
     backlinks[page.id] = [];
@@ -241,7 +313,7 @@ export function buildLibraryWikiIndex(pages: LibraryWikiPage[]): LibraryWikiInde
       const score = titleAffinity(left, right);
       if (score >= affinityThreshold) scored.push({ id: right.id, score });
     }
-    scored.sort((first, second) => second.score - first.score);
+    scored.sort((first, second) => second.score - first.score || first.id.localeCompare(second.id));
     related[left.id] = scored.slice(0, maxRelatedPerNode).map((entry) => entry.id);
   }
   const sorted = [...pages].sort((left, right) => {
@@ -257,7 +329,7 @@ export function buildLibraryWikiIndex(pages: LibraryWikiPage[]): LibraryWikiInde
 }
 
 /** 供持久化校验的宽松解析：结构不符的页面丢弃，不让单条脏数据拖垮整个知识库。 */
-export function parseLibraryWikiPages(value: unknown): LibraryWikiPage[] {
+export function parseLibraryWikiPages(value: unknown, leaf = false): LibraryWikiPage[] {
   if (!Array.isArray(value)) return [];
   const pages: LibraryWikiPage[] = [];
   for (const item of value) {
@@ -266,7 +338,7 @@ export function parseLibraryWikiPages(value: unknown): LibraryWikiPage[] {
     const id = typeof source.id === "string" ? source.id : "";
     const title = typeof source.title === "string" ? source.title.trim() : "";
     if (!id || !title) continue;
-    const occurrences: Record<string, LibraryWikiOccurrence> = {};
+    const occurrences: Record<string, LibraryWikiOccurrence> = Object.create(null);
     if (source.occurrences && typeof source.occurrences === "object" && !Array.isArray(source.occurrences)) {
       for (const [paperId, occurrence] of Object.entries(source.occurrences as Record<string, unknown>)) {
         if (!occurrence || typeof occurrence !== "object" || Array.isArray(occurrence)) continue;
@@ -279,19 +351,28 @@ export function parseLibraryWikiPages(value: unknown): LibraryWikiPage[] {
           generatedAt: typeof record.generatedAt === "string" ? record.generatedAt : "",
           statements: Array.isArray(record.statements) ? record.statements.filter((item): item is string => typeof item === "string") : [],
           citations: record.citations.filter((citation): citation is LibraryWikiCitation =>
-            Boolean(citation) && typeof citation === "object" && typeof (citation as LibraryWikiCitation).blockId === "string"),
+            Boolean(citation) && typeof citation === "object" && typeof (citation as LibraryWikiCitation).blockId === "string"
+              && (citation as LibraryWikiCitation).paperId === paperId && typeof (citation as LibraryWikiCitation).quote === "string"),
         };
       }
     }
-    pages.push({
-      id,
+    const parts = !leaf && Array.isArray(source.members) ? parseLibraryWikiPages(source.members, true) : [];
+    if (parts.length > 1 && parts.length === (source.members as unknown[]).length && parts[0].id === id) {
+      pages.push(group(parts));
+      continue;
+    }
+    const aliases = Array.isArray(source.aliases) ? source.aliases.filter((item): item is string => typeof item === "string") : [];
+    const needsReview = typeof source.needsReview === "boolean"
+      ? source.needsReview : aliases.length > 0 || Object.keys(occurrences).length > 1;
+    pages.push(summarize({
+      id, needsReview,
       kind: source.kind === "method" ? "method" : "concept",
       title,
-      aliases: Array.isArray(source.aliases) ? source.aliases.filter((item): item is string => typeof item === "string") : [],
+      aliases,
       summary: typeof source.summary === "string" ? source.summary : "",
       occurrences,
       updatedAt: typeof source.updatedAt === "string" ? source.updatedAt : "",
-    });
+    }));
   }
   return pages;
 }

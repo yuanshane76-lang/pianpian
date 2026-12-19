@@ -35,6 +35,8 @@ export interface ResearchAgentImportReceipt {
 }
 
 export interface ResearchAgentCitation {
+  revision?:string;
+  quote?:string;
   referenceId?: string;
   paperId?: string;
   blockId?: string;
@@ -211,6 +213,8 @@ function normalizeMessage(value: unknown): ResearchAgentMessage {
             return {
               ...(typeof item.paperId === "string" ? { paperId: item.paperId } : {}),
               ...(typeof item.blockId === "string" ? { blockId: item.blockId } : {}),
+              ...(typeof item.revision === "string" ? { revision: item.revision.slice(0,80) } : {}),
+              ...(typeof item.quote === "string" ? { quote: item.quote.slice(0,420) } : {}),
               ...(typeof item.referenceId === "string" ? { referenceId: item.referenceId } : {}),
               ...(typeof item.pageNumber === "number" ? { pageNumber: item.pageNumber } : {}),
               label: requiredText(item.label, "引用标签", 200),

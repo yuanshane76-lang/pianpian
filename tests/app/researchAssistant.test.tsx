@@ -347,6 +347,8 @@ describe("research assistant", () => {
         { paperId: "p1", blockId: "missing", label: "不存在的块" },
       ] } }));
     expect(container.querySelector(".research-message-citations")).toBeNull();
+    expect(container.textContent).toContain("引用待核对");
+    expect(container.textContent).not.toContain("[引用:missing]");
     expect(container.querySelector(".research-inline-citation")).toBeNull();
   });
 

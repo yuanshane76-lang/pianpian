@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../../src/app/App";
 import { DEFAULT_GROUP_ID, DEFAULT_GROUP_NAME } from "../../src/domain/library";
 import { PaperEditDialog } from "../../src/features/library/PaperEditDialog";
+import { deleteOriginalPdf } from "../../src/services/originalPdf";
+import { newDesk, saveDesk } from "../../src/services/studyDesk";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -140,6 +142,55 @@ describe("library CRUD interactions", () => {
 
     expect(container.textContent).toContain("更新后的标题");
     expect(JSON.parse(window.localStorage.getItem("zhiyan-workbench.papers.v1")!)[0].title).toBe("更新后的标题");
+    await act(async () => root.unmount());
+  });
+
+  it.each(["original", "original-keep", "study", "notebooks"])("keeps excerpts, drafts, undo and comparison when deletion fails at %s", async failure => {
+    const noteKey = "zhiyan-workbench.notebooks.v1";
+    const deskKey = "zhiyan-workbench.study.v1";
+    const ref = { paperId: paper.id, title: paper.title, authors: [], year: null, revision: "old",
+      blockId: "p001-b001", page: 1, quote: "A paragraph.", status: "located" };
+    const entry = { id: "entry", kind: "source", text: ref.quote, refs: [ref] };
+    const book = { id: "book", title: "旧标题", entries: [entry] };
+    localStorage.setItem(noteKey, JSON.stringify({ active: book.id, books: [book], drafts: [{ title: "草稿", entries: [entry] }] }));
+    saveDesk({ ...newDesk(), ids: [paper.id, "other"], checked: [paper.id + "|quote"] });
+    const { container, root } = await mount();
+    const click = (label: string) => act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+    await click("研究笔记");
+    const title = document.querySelector<HTMLInputElement>('[aria-label="笔记标题"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title, "新标题");
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("关闭研究笔记");
+    const before = [localStorage.getItem(noteKey), localStorage.getItem(deskKey)];
+    vi.mocked(deleteOriginalPdf).mockClear();
+    const fileError = failure.startsWith("original");
+    if (fileError) vi.mocked(deleteOriginalPdf).mockRejectedValueOnce(new Error("原件正被占用"));
+    else {
+      const setItem = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+        if (key === (failure === "study" ? deskKey : noteKey)) throw Error("storage full");
+        setItem.call(this, key, value);
+      });
+    }
+    await click("删除文献");
+    if (failure !== "original-keep") {
+      await act(async () => container.querySelector<HTMLInputElement>('.delete-dialog input[type="checkbox"]')!.click());
+    }
+    await click("确认删除文献");
+    expect(container.querySelector(".delete-dialog [role=alert]")).not.toBeNull();
+    expect(deleteOriginalPdf).toHaveBeenCalledTimes(fileError ? 1 : 0);
+    expect([localStorage.getItem(noteKey), localStorage.getItem(deskKey)]).toEqual(before);
+    expect(container.querySelector(".delete-dialog input")).not.toBeNull();
+    vi.restoreAllMocks();
+    await act(async () => container.querySelector<HTMLButtonElement>(".delete-dialog .secondary-button")!.click());
+    await click("研究笔记");
+    const undo = [...document.querySelectorAll<HTMLButtonElement>(".pp-notebook button")].find(b => b.textContent === "撤销")!;
+    expect(undo.disabled).toBe(false);
+    await act(async () => undo.click());
+    expect(document.querySelector<HTMLInputElement>('[aria-label="笔记标题"]')!.value).toBe("旧标题");
+    expect(document.body.textContent).toContain(ref.quote);
     await act(async () => root.unmount());
   });
 

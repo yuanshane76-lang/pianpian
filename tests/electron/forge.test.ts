@@ -22,6 +22,8 @@ describe("portable package contents", () => {
     expect(ignored("output/imagegen/pianpian-character-sheet-v1.png")).toBe(true);
     expect(ignored("tmp/imagegen/pianpian-character-v1.txt")).toBe(true);
     expect(ignored("electron/main.cjs")).toBe(false);
+    expect(ignored("electron/notebook-export.cjs")).toBe(false);
+    expect(ignored("electron/notebook-word.cjs")).toBe(false);
     expect(ignored("electron/preload.cjs")).toBe(false);
     expect(ignored("electron/resource.cjs")).toBe(false);
     expect(ignored("electron/secret-store.cjs")).toBe(false);

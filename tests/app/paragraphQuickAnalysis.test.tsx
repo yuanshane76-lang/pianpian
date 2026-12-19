@@ -74,7 +74,7 @@ afterEach(async () => {
 });
 
 async function mount(source = paper, configured = true, otherPapers: typeof paper[] = [], options: {
-  states?: unknown[]; mineruStatus?: unknown; documentState?: unknown; settingsRevision?: string;
+  libraryOnly?: boolean; states?: unknown[]; mineruStatus?: unknown; documentState?: unknown; settingsRevision?: string;
 } = {}) {
   window.localStorage.setItem("zhiyan-workbench.papers.v1", JSON.stringify([source, ...otherPapers]));
   const jobs: Job[] = [];
@@ -107,7 +107,7 @@ async function mount(source = paper, configured = true, otherPapers: typeof pape
   const root = createRoot(container);
   mounted.push({ root, container });
   await act(async () => root.render(<App />));
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="打开阅读"]')!.click());
+  if (!options.libraryOnly) await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="打开阅读"]')!.click());
   const blocks = container.querySelectorAll<HTMLButtonElement>(".pdf-block-hit-area");
   return { container, blocks, stream, jobs };
 }
@@ -770,4 +770,108 @@ describe("paragraph quick analysis", () => {
     expect(stream).not.toHaveBeenCalled();
     expect(container.querySelector(".settings-dialog")).not.toBeNull();
   });
+});
+
+describe("user-directed knowledge extraction", () => {
+  const answer = JSON.stringify({ entries: [{ kind: "method", title: "Attention", statement: "注意力", anchorBlockIds: ["paragraph-a"] }] });
+  async function start(count: number) {
+    const docs = Array.from({ length: count }, (_, i) => ({
+      ...paper, id: `p${i}`, originalId: `file${i}`, sourcePath: `local://p${i}`, title: `Doc ${i + 1}`,
+    }));
+    const { container, jobs } = await mount(docs[0], true, docs.slice(1), { libraryOnly: true, mineruStatus: { state: "done" } });
+    async function click(text: string) {
+      const target = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes(text) || b.getAttribute("aria-label") === text);
+      if (!target) throw Error(`找不到 ${text}`);
+      await act(async () => target.click());
+    }
+    await click("打开论文知识库");
+    expect(jobs).toHaveLength(0);
+    await click("提取新论文");
+    expect(container.textContent).toContain("可能产生费用");
+    expect(jobs).toHaveLength(0);
+    await click("确认提取");
+    expect(jobs).toHaveLength(Math.min(count, 3));
+    return { jobs, click, container };
+  }
+  it("starts no jobs on open, retries only the failed paper and respects the cache", async () => {
+    const { jobs, click, container } = await start(12);
+    for (let i = 0; i < 12; i++) await act(async () => {
+      if (jobs[i].request.paper.id === "p8") jobs[i].fail(Error("服务超时"));
+      else jobs[i].finish(answer);
+    });
+    await click("1 篇提取失败");
+    expect(container.textContent).toContain("Doc 9");
+    expect(jobs).toHaveLength(12);
+    await click("确认提取");
+    expect(jobs.slice(12).map(j => j.request.paper.id)).toEqual(["p8"]);
+    await act(async () => jobs[12].finish(answer));
+    await click("返回文献库");
+    await click("打开论文知识库");
+    await click("提取新论文");
+    expect(container.textContent).toContain("12 篇已缓存");
+    expect(jobs).toHaveLength(13);
+  });
+  it("stops at three issued requests and never sends the remaining three on back", async () => {
+    const { jobs, click } = await start(6);
+    await click("停止提取");
+    expect(jobs.every(j => j.cancel.mock.calls.length === 1)).toBe(true);
+    await click("返回文献库");
+    await act(async () => jobs.forEach(j => j.finish(answer)));
+    expect(jobs).toHaveLength(3);
+    await click("打开论文知识库");
+    await click("提取新论文");
+    await click("确认提取");
+    expect(jobs).toHaveLength(6);
+    await click("返回文献库");
+    expect(jobs.slice(3).every(j => j.cancel.mock.calls.length === 1)).toBe(true);
+    expect(jobs).toHaveLength(6);
+  });
+  it.each(["ppt", "pptx", "pdf"] as const)("only explains visible deck paragraphs once in %s", async (sourceFormat) => {
+    const { jobs, container } = await mount({ ...paper, sourceFormat, readingMode: "deck", deckAspect: 16/9 } as typeof paper);
+    const area = container.querySelector<HTMLElement>(sourceFormat === "pdf" ? ".pdf-block-hit-area" : ".deck-block")!;
+    await doubleClick(area);
+    expect(jobs.map(j => j.request.operation)).toEqual(["explain"]);
+    await act(async () => finishJobs(jobs));
+    await doubleClick(area);
+    expect(jobs).toHaveLength(1);
+  });
+});
+
+it("runs only selected texts, keeps successful columns and reopens the same anchored cell", async()=>{
+  const second={...paper,id:"b",originalId:"second",sourcePath:"local://other",title:"Other paper"};
+  const meta={...paper,id:"c",originalId:"",sourcePath:"ref://meta",title:"Metadata only",recordType:"reference",blockData:[],blocks:0};
+  const {container,jobs}=await mount(paper,true,[second,meta as typeof paper],{libraryOnly:true,mineruStatus:{state:"done"}});
+  const click=async(label:string) => {
+    const node = Array.from(container.querySelectorAll<HTMLElement>("button,input")).find(el=>
+      el.getAttribute("aria-label")===label || el.textContent?.trim()===label);
+    if(!node) throw Error("Missing "+label+" in "+container.textContent?.slice(0,240));
+    await act(async()=>node.click());
+  };
+  const finish=async(index:number)=> {
+    const req=jobs[index].request;
+    const item={dimension:"方法",statement:req.paper.id==="b"?"乙文方法":"甲文方法",value:"Attention",
+      paperId:req.paper.id,quote:"The model uses attention.",blockId:"paragraph-a"};
+    await act(async()=>jobs[index].finish(JSON.stringify({facts:[item]})));
+  };
+  await click("文献对比");
+  for(const p of [paper,second,meta])await click(p.title);
+  await click("查看对比");
+  await click("核对范围并提取");
+  expect(container.textContent).toContain("预计 2 次");
+  expect(jobs).toHaveLength(0);
+  await click("确认提取");
+  await finish(0);
+  await act(async()=>jobs[1].fail(Error("超时")));
+  expect(container.textContent).toContain("甲文方法");
+  await click("重试此篇");await click("确认提取");
+  await finish(2);
+  expect(jobs.map(j=>j.request.paper.id)).toEqual([paper.id,"b","b"]);
+  await click("Other paper · 方法");await click("打开原页");
+  expect(container.querySelector(".reader-title")?.textContent).toContain("Other paper");
+  await click("返回对比");
+  expect(container.querySelector(".study-source")?.textContent).toContain("乙文方法");
+  await click("左移 Other paper");await click("核对范围并提取");
+  expect(container.textContent).toContain("预计 0 次");
+  expect(jobs).toHaveLength(3);
 });

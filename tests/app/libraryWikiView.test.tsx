@@ -1,8 +1,8 @@
-import { act, type ComponentProps, type ReactElement } from "react";
+import { act, useState, type ComponentProps, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LibraryWikiView } from "../../src/features/wiki/LibraryWikiView";
-import { ingestPaperWikiPages, type LibraryWikiPage } from "../../src/domain/libraryWiki";
+import { ingestPaperWikiPages, parseLibraryWikiPages, type LibraryWikiPage } from "../../src/domain/libraryWiki";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -157,7 +157,11 @@ describe("library wiki view", () => {
 
   it("shows extraction progress and a retry affordance for failed papers", async () => {
     const onRetryFailed = vi.fn();
-    await render(<LibraryWikiView {...props({ progress: { done: 2, total: 5 } })} />);
+    const onStop = vi.fn();
+    await render(<LibraryWikiView {...props({ progress: { done: 2, total: 5 }, onStop })} />);
+    const stop = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "停止提取")!;
+    await click(stop);
+    expect(onStop).toHaveBeenCalledOnce();
     expect(container.querySelector(".library-wiki-progress")!.textContent).toContain("正在提取 2/5");
     expect(container.querySelector<HTMLButtonElement>('[title*="补提取"]')!.disabled).toBe(true); // 提取中禁用
     await render(<LibraryWikiView {...props({ failures: { p2: "服务超时" }, onRetryFailed })} />);
@@ -180,6 +184,80 @@ describe("library wiki view", () => {
   it("shows an onboarding hint for an empty wiki", async () => {
     await render(<LibraryWikiView {...props({ pages: [] })} />);
     await switchToList();
-    expect(container.querySelector(".library-wiki-empty")!.textContent).toContain("逐篇提取");
+    expect(container.querySelector(".library-wiki-empty")!.textContent).toContain("点提取新论文，核对范围后生成");
+  });
+});
+
+function button(text: string) {
+  const target = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === text);
+  if (!target) throw new Error(`Missing button ${text}`);
+  return target;
+}
+
+function board() {
+  return ["Transformer", "Transformer-XL"].reduce<LibraryWikiPage[]>((current, title, i) =>
+    ingestPaperWikiPages(current, {
+      paperId: `p${i}`, paperTitle: `Paper ${i}`, contentSignature: `sig${i}`,
+      points: [{ kind: "method", title, statement: `观点 ${i}`,
+        anchors: [{ blockId: "shared", pageNumber: 7, quote: `Original sentence ${i}` }] }],
+    }).pages, []);
+}
+
+describe("manual review in the star map and list", () => {
+  it("shows actual quotes, compares the selected page and reverses a user merge", async () => {
+    const onDiscuss = vi.fn();
+    const onEvolution = vi.fn();
+    const onJump = vi.fn();
+    function View() {
+      const [items, setItems] = useState(board);
+      return <LibraryWikiView {...props({ pages: items, onPagesChange: setItems, onDiscuss, onEvolution,
+        onJump, canJump: () => true })} />;
+    }
+    await render(<View />);
+    expect(container.textContent).toContain("名称相近");
+    await click(button("查看证据"));
+    expect(container.textContent).toContain("Original sentence 0");
+    await click(button("对照观点"));
+    expect(onDiscuss.mock.calls[0][0].title).toBe("Transformer");
+    await click(container.querySelector(".wiki-matches summary")!);
+    const select = container.querySelector<HTMLSelectElement>(".wiki-matches select")!;
+    await act(async () => {
+      select.selectedIndex = 1;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(button("确认合并"));
+    expect(container.querySelectorAll(".library-wiki-occurrence")).toHaveLength(2);
+    await click(container.querySelectorAll(".library-wiki-citation")[1]);
+    expect(onJump).toHaveBeenCalledWith("p1", "shared");
+    await switchToList();
+    await click(button("方法演进"));
+    expect(Object.keys(onEvolution.mock.calls[0][0].occurrences)).toEqual(["p0", "p1"]);
+    await click(button("拆开合并"));
+    expect(container.querySelectorAll(".library-wiki-item")).toHaveLength(2);
+    expect(container.querySelectorAll(".library-wiki-occurrence")).toHaveLength(1);
+  });
+
+  it("keeps legacy evidence visible until a human detaches the right paper", async () => {
+    const [a, b] = board();
+    const legacy = parseLibraryWikiPages([{ ...a, needsReview: undefined, aliases: [b.title],
+      occurrences: { ...a.occurrences, ...b.occurrences } }]);
+    const onPagesChange = vi.fn();
+    await render(<LibraryWikiView {...props({ pages: legacy, onPagesChange })} />);
+    expect(container.textContent).toContain("待核对");
+    const form = container.querySelectorAll<HTMLFormElement>(".wiki-detach form")[1];
+    form.querySelector("input")!.value = "Transformer-XL";
+    await act(async () => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    const next: LibraryWikiPage[] = onPagesChange.mock.calls[0][0];
+    expect(next.map((p) => p.title)).toEqual(["Transformer", "Transformer-XL"]);
+    expect(next[1].occurrences.p1.citations[0].quote).toBe("Original sentence 1");
+  });
+
+  it("disables changed blocks even if the paper can still be opened", async () => {
+    const onJump = vi.fn();
+    await render(<LibraryWikiView {...props({ pages: board(), onJump,
+      canJump: (_, citation, signature) => !citation || signature === "sigNew" })} />);
+    expect(container.textContent).toContain("原文有变");
+    expect(container.querySelector("button.library-wiki-citation")).toBeFalsy();
+    expect(onJump).not.toHaveBeenCalled();
   });
 });

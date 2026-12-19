@@ -1,3 +1,4 @@
+import { versionOf } from "../domain/evidence";
 import type { PaperRecord } from "../domain/library";
 import { getDesktopBridge } from "../platform/electron";
 import { normalizeResearchAgentEvent, normalizeResearchAgentSkills, type ResearchAgentEvent, type ResearchAgentMessage, type ResearchAgentPaperSummary, type ResearchAgentSkill } from "./researchAgentProtocol";
@@ -6,13 +7,14 @@ export interface ResearchAgentContext {
   scope?: "paper" | "library";
   conversationId?: string;
   paper: {
+    evidenceVersion?: string;
     id: string;
     title: string;
     authors: string[];
     year: number | null;
     blocks: Array<{ id: string; pageNumber: number; text: string }>;
   } | null;
-  library: Array<{ id: string; originalId?: string; title: string; authors: string[]; year: number | null; doi?: string; arxivId?: string }>;
+  library: Array<{ id: string; evidenceVersion?:string; originalId?: string; title: string; authors: string[]; year: number | null; doi?: string; arxivId?: string }>;
 }
 
 export function createResearchAgentContext(paper: PaperRecord, library: PaperRecord[], scope: "paper" | "library" = "paper"): ResearchAgentContext {
@@ -21,6 +23,7 @@ export function createResearchAgentContext(paper: PaperRecord, library: PaperRec
     scope,
     paper: scope === "paper" ? {
       id: paper.id,
+      evidenceVersion: versionOf(paper),
       title: paper.title,
       authors: paper.authors,
       year: paper.year,
@@ -32,6 +35,7 @@ export function createResearchAgentContext(paper: PaperRecord, library: PaperRec
     } : null,
     library: library.map((item) => ({
       id: item.id,
+      evidenceVersion: versionOf(item),
       originalId: item.originalId,
       arxivId: item.arxivId,
       title: item.title,

@@ -3,6 +3,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 if (process.versions.electron) {
+  require("./quiet-window.cjs").quietDesktop();
   const { app } = require("electron");
   app.setPath("userData", process.env.ZHIYAN_VOCABULARY_USER_DATA);
   app.setPath("sessionData", path.join(process.env.ZHIYAN_VOCABULARY_USER_DATA, "session"));
@@ -106,6 +107,8 @@ if (process.versions.electron) {
     }
     try {
       await page.waitForSelector(".workspace-shell");
+      const enterWithoutParser = () => page.getByRole("button", { name:"先整理本地文献", exact:true }).click();
+      await enterWithoutParser();
       assert.equal(await page.locator(".paper-row").count(), 0);
       await page.getByRole("button", { name: "打开单词表", exact: true }).click();
       await page.getByText("暂无收藏", { exact: true }).waitFor();
@@ -114,6 +117,7 @@ if (process.versions.electron) {
         await window.zhiyan.invoke("zhiyan:settings:save", { aiProvider: "deepseek", deepseek: { apiKey: "synthetic-test-placeholder", model: "deepseek-flash" } });
       });
       await page.reload();
+      await enterWithoutParser();
       await page.locator(".import-button input").setInputFiles({
         name: "academic-fixture.pdf", mimeType: "application/pdf", buffer: Buffer.from(syntheticPdf()),
       });
@@ -143,6 +147,7 @@ if (process.versions.electron) {
       const fixture = await page.evaluate(() => JSON.parse(localStorage.getItem("zhiyan-workbench.papers.v1"))[0]);
       await electron.evaluate(async (_electron, paper) => globalThis.publishVocabularyFixture(paper), fixture);
       await page.reload();
+      await enterWithoutParser();
       await page.getByRole("button", { name: "打开阅读", exact: true }).click();
       await page.waitForSelector('.pdf-page-stage[data-rendered="true"]');
       const nonblank = await page.locator(".pdf-page-stage canvas").evaluate((canvas) => {
@@ -161,8 +166,10 @@ if (process.versions.electron) {
       await page.locator(".reader-ready-toast").waitFor({ state: "hidden", timeout: 6000 });
       assert.deepEqual(await page.locator(".reader-layout").boundingBox(), beforeToast);
       const topbar = await page.locator(".reader-topbar").boundingBox();
-      assert(topbar && beforeToast && Math.abs(topbar.y + topbar.height - beforeToast.y) < 1,
-        "The PDF layout starts immediately below the toolbar without a permanent preparation row");
+      const tabs = await page.locator(".reader-tabs").boundingBox();
+      assert(topbar && tabs && beforeToast && Math.abs(topbar.y + topbar.height - tabs.y) < 1 &&
+        Math.abs(tabs.y + tabs.height - beforeToast.y) < 1,
+        "Reader tabs directly follow the toolbar and the PDF follows the tabs without a preparation row");
       report.checks.push("No permanent preparation row; readiness toast auto-dismisses without moving the PDF");
       await page.locator("#pdf-block-fixture-a").focus();
       await page.keyboard.press("Enter");
@@ -338,6 +345,7 @@ if (process.versions.electron) {
       await page.getByRole("tab", { name: "翻译", exact: true }).waitFor();
       assert.equal(await electron.evaluate(() => globalThis.vocabularyE2e.requests.length), 9, "Repeated double-click reuses all four completed results");
       await page.reload();
+      await enterWithoutParser();
       await page.getByRole("button", { name: "打开阅读", exact: true }).click();
       await page.waitForSelector('.pdf-page-stage[data-rendered="true"]');
       await paragraph.scrollIntoViewIfNeeded();
@@ -388,6 +396,7 @@ if (process.versions.electron) {
       await page.waitForSelector('.pdf-block-hit-area.is-active[id="pdf-block-fixture-a"]');
       assert.equal(await modal.count(), 0);
       await page.reload();
+      await enterWithoutParser();
       await page.getByRole("button", { name: "打开单词表", exact: true }).click();
       await page.getByRole("button", { name: "将 attention 标记为待熟悉", exact: true }).waitFor();
       await page.getByRole("button", { name: "从单词表移除 attention", exact: true }).click();
