@@ -37,6 +37,15 @@ describe("Pianpian desktop identity", () => {
     expect(app.setPath).not.toHaveBeenCalled();
     expect(app.setName).toHaveBeenCalledWith("篇篇");
   });
+  it("starts with an explicit profile even if the host cannot resolve appData", () => {
+    const app = appAt("篇篇", "isolated", true);
+    const get = app.getPath;
+    app.getPath = key => { if(key==="appData") throw Error("Failed to get 'appData' path"); return get(key); };
+    configureBrand(app);
+    expect(app.getPath("userData")).toBe("isolated");
+    expect(app.setName).toHaveBeenCalledWith("篇篇");
+    expect(app.setPath).not.toHaveBeenCalled();
+  });
   it("recognizes the package name used by older Electron defaults", () => {
     const app = appAt("篇篇", path.join("profiles", "zhiyan-workbench"));
     configureBrand(app);

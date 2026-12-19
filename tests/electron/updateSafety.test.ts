@@ -39,6 +39,11 @@ describe("update integrity and data preservation", () => {
     await expect(verifyReleaseSignature({ ...options, envelope: { ...envelope, payload: payload.replace("0.4.1", "0.4.2") } })).rejects.toThrow("签名");
     await expect(verifyReleaseSignature({ ...options, info: { ...options.info, version: "0.4.2" } })).rejects.toThrow("版本");
   });
+  it("includes the research workspace, knowledge pages and import receipts in update snapshots", () => {
+    const records=Object.fromEntries(["notebooks","study","relation-reviews","library-wiki","imports","extractions"]
+      .map(name=>[`zhiyan-workbench.${name}.v1`,'{"sample":"kept"}']));
+    expect(validateStorageSnapshot(records)).toEqual(records);
+  });
   it("rejects undeclared storage, invalid JSON and oversized snapshots", () => {
     expect(() => validateStorageSnapshot({ "authorization": "secret" })).toThrow();
     expect(() => validateStorageSnapshot({ "zhiyan-workbench.papers.v1": "broken" })).toThrow();
