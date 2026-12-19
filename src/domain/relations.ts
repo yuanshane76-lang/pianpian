@@ -43,6 +43,42 @@ const statusText: Record<EvidenceColumn["status"], string> = {
 const normalize = (s: string) => normalizeQuote(s).toLowerCase().replace(/[–—]/g, "-");
 const usable = (v: string) => v && !/^(?:未报告|未检索到|不确定|无信息|未知|不详|无|缺失|不适用|unknown|n\/a|not reported)$/iu.test(v.trim());
 
+/** A verbatim fragment may omit the negation or even the end of a paper title.
+ * Expand at its original position only. Ambiguous hits never decide a relation. */
+function originalSentence(block: string, quote: string): string | undefined {
+  const text = normalizeQuote(block);
+  const start = text.indexOf(quote);
+  if (start < 0 || start !== text.lastIndexOf(quote)) return;
+  const end = start + quote.length;
+  let from = 0, to = text.length;
+  for (const match of text.matchAll(/[。！？!?]|\.(?=\s|$)/gu)) {
+    const boundary = match.index! + 1;
+    if (boundary <= start) from = boundary;
+    if (boundary >= end) { to = boundary; break; }
+  }
+  const sentence = text.slice(from, to).trim();
+  // A page-sized table with no sentence boundaries needs a human check.
+  if (sentence.length <= 1500) return sentence;
+}
+
+function groundedFact(paper: PaperRecord, fact: EvidenceFact, ref: EvidenceRef): EvidenceFact {
+  if (!["结论", "方法来源", "方法", "预测目标与期限", "信息可用时间"].includes(fact.dimension)) return { ...fact, ref };
+  const block = paper.blockData?.find((b) => b.id === ref.blockId);
+  const sentence = block && originalSentence(block.text, ref.quote);
+  const contextual = sentence && sentence !== ref.quote ? { ...ref, quote: sentence, verified: false } : ref;
+  if (fact.dimension === "结论") {
+    // The model must have returned a directional phrase. Its surrounding sentence
+    // can veto that direction, but cannot supply a direction the quote lacked.
+    const signal = sentence ? direction({ ...fact, ref }) : undefined;
+    return { ...fact, ref: contextual, direction: signal };
+  }
+  if (fact.dimension === "方法来源") {
+    const named = fact.lineage && normalize(ref.quote).includes(normalize(fact.lineage.title));
+    return { ...fact, ref: contextual, lineage: sentence && named ? fact.lineage : undefined };
+  }
+  return { ...fact, ref: contextual };
+}
+
 function readStudy(paper: PaperRecord, column: EvidenceColumn): Study {
   const { id, title, year } = paper;
   const revision = versionOf(paper);
@@ -55,13 +91,14 @@ function readStudy(paper: PaperRecord, column: EvidenceColumn): Study {
     if (fact.ref.paperId !== id || fact.ref.revision !== revision || !usable(fact.value)) continue;
     const ref = resolveEvidence(fact.ref, [paper]);
     if (ref.status !== "located") continue;
+    const grounded = groundedFact(paper, fact, ref);
     const previous = facts.get(fact.dimension);
     if (previous) {
       // 同一研究内出现多个估计口径，不能挑其中一条当作唯一结论。
-      if (normalize(previous.value) !== normalize(fact.value) || previous.direction !== fact.direction) {
+      if (normalize(previous.value) !== normalize(fact.value) || previous.direction !== grounded.direction) {
         conflicts.add(fact.dimension);
       }
-    } else facts.set(fact.dimension, { ...fact, ref });
+    } else facts.set(fact.dimension, grounded);
   }
   for (const dimension of conflicts) facts.delete(dimension);
   return study;
@@ -74,23 +111,72 @@ const horizons = [
   /(?:next[- ]quarter|次季|下一季度)/i,
 ];
 
-function different(a: EvidenceFact, b: EvidenceFact): boolean {
-  if (normalize(a.value) !== normalize(b.value)) return true;
-  // 原句里有明确的不同期限，不能因为模型把两边都概括为「未来收益」而抹平差异。
-  if (a.dimension === "预测目标与期限") {
-    const left = horizons.filter((re) => re.test(a.ref.quote));
-    const right = horizons.filter((re) => re.test(b.ref.quote));
-    return left.length === 1 && right.length === 1 && left[0] !== right[0];
+const availability = [
+  /(?:before|prior to) (?:the )?(?:(?:market|trading) )?close|pre[- ]close|收盘前/iu,
+  /after (?:the )?(?:(?:market|trading) )?close|post[- ]close|收盘后/iu,
+  /month[- ]end|end of (?:the )?month|月末/iu,
+];
+
+// Avoid treating a forecast target such as “future returns” as speculation.
+const hedged = /\b(?:not|never|without|neither|cannot|could|would|might|may|hypothes(?:is|ize)|hypothetical|future (?:work|research|studies)|plan to|propose to)\b|n['’]t\b|并未|未(?:曾|见|能|呈|显|发现|观察|采用|拓展|扩展)|没有|并不|不(?:会|存在|是|涉及|支持|采用|再|能|代表)|可能|拟将|未来(?:研究|工作)/iu;
+
+function cue(text: string, patterns: RegExp[]) {
+  const matches = patterns.filter((re) => re.test(text));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** Compare the primary source before the two model-generated labels.
+ * An explicit parenthetical expansion can identify the method even when
+ * one output uses a translated name. Never resolve multiple definitions by guess. */
+function sameDefinition(a: EvidenceFact, b: EvidenceFact): boolean {
+  const left = a.ref.quote;
+  const right = b.ref.quote;
+  const values = [normalize(a.value), normalize(b.value)];
+  for (const excerpt of [left, right]) {
+    const definitions = [...excerpt.matchAll(/[（(]\s*([A-Z][A-Z0-9-]{1,11})\s*[)）]/gu)];
+    if (definitions.length !== 1 || hedged.test(excerpt)) continue;
+    const [definition] = definitions;
+    const short = normalize(definition[1]);
+    if (!values.includes(short)) continue;
+    const long = values.find((v) => v !== short);
+    if (!long) continue;
+    const prefix = normalize(excerpt.slice(0, definition.index));
+    if (prefix.endsWith(long) && [left, right].every((s) =>
+      normalize(s).includes(long) || new RegExp(`\\b${short}\\b`, "i").test(s))) return true;
+    // The source sentence itself is identical and names a single method;
+    // this is agreement of the two originals, not a global translation rule.
+    if (normalize(left) === normalize(right) && /\p{Script=Han}/u.test(long) &&
+        !/\b(?:and|versus|vs|or|compare|both)\b|分别|对比|或/iu.test(prefix)) return true;
   }
   return false;
 }
 
+function compareCondition(a: EvidenceFact, b: EvidenceFact): "same" | "different" | "unclear" {
+  const valuesMatch = normalize(a.value) === normalize(b.value);
+  const patterns = a.dimension === "预测目标与期限" ? horizons : a.dimension === "信息可用时间" ? availability : undefined;
+  if (patterns) {
+    const left = cue(a.ref.quote, patterns), right = cue(b.ref.quote, patterns);
+    if (hedged.test(a.ref.quote) || hedged.test(b.ref.quote)) return "unclear";
+    if (left && right && left !== right) return "different";
+    if (left && right && [a, b].some((fact) => {
+      const value = cue(fact.value, patterns);
+      return value && value !== left;
+    })) return "unclear";
+  }
+  if (valuesMatch || (a.dimension === "方法" && sameDefinition(a, b))) return "same";
+  // Different paraphrases or translations are not proof of different conditions.
+  const literal = (f: EvidenceFact) => normalize(f.ref.quote).includes(normalize(f.value));
+  if (literal(a) && literal(b) && !normalize(a.ref.quote).includes(normalize(b.value))
+      && !normalize(b.ref.quote).includes(normalize(a.value))) return "different";
+  return "unclear";
+}
+
 function direction(fact: EvidenceFact) {
   const text = fact.ref.quote;
-  if (/inconclusive|uncertain|not (?:statistically )?significant|insignificant|mixed results?|不显著|未达显著|方向不明/i.test(text)) return;
+  if (hedged.test(text) || /inconclusive|uncertain|insignificant|non[- ]?significant|mixed results?|不显著|未达显著|方向不明|(?:positive|negative) (?:control|class|sample|example|predictive value|case)s?\b|false (?:positive|negative)/i.test(text)) return;
   const up = /\bpositive(?:ly)?\b|正向|显著为正|正相关|(?:slope|coefficient|effect|系数)\s*[:=：]?\s*\+\d/i.test(text);
   const down = /\bnegative(?:ly)?\b|负向|显著为负|负相关|(?:slope|coefficient|effect|系数)\s*[:=：]?\s*[-−]\d/i.test(text);
-  if (/\b(?:not|no|without)\b.{0,22}\b(?:positive|negative)/i.test(text)) return;
+  if (/\bno\b|无(?:法|明显)|缺乏/i.test(text) && (up || down)) return;
   if (up && !down && fact.direction === "positive") return "positive";
   if (down && !up && fact.direction === "negative") return "negative";
   if (!up && !down && fact.direction === "neutral" && /no (?:effect|association)|无关联|无相关|无影响/i.test(text)) return "neutral";
@@ -103,15 +189,26 @@ function opinions(a: Study, b: Study): Assessment {
     dimension, a: a.facts.get(dimension), b: b.facts.get(dimension),
   }));
   const gaps = rows.filter((r) => (required.includes(r.dimension) || r.dimension === "结论") && (!r.a || !r.b));
-  const differences = rows.filter((r) => r.dimension !== "结论" && r.a && r.b && different(r.a, r.b));
+  const differences: Row[] = [];
+  const unclear: Row[] = [];
+  for (const row of rows) {
+    if (row.dimension === "结论" || !row.a || !row.b) continue;
+    const comparison = compareCondition(row.a, row.b);
+    if (comparison === "different") differences.push(row);
+    if (comparison === "unclear") unclear.push(row);
+  }
   const issues = [a, b].filter((s) => s.issue).map((s) => `《${s.title}》${s.issue}`);
   const result = rows[rows.length - 1];
-  const ordered = [...new Set([...differences, result, ...rows])].filter((r) => r.a || r.b);
+  const ordered = [...new Set([...differences, ...unclear, result, ...rows])].filter((r) => r.a || r.b);
   const base = { rows: ordered, directed: false };
   if (differences.length) {
     const keys = differences.map((r) => r.dimension).join("、");
     return { ...base, comparability: "条件不同", label: "条件不同",
       reason: `${keys}不同。不能直接用一篇的结果否定另一篇。${issues.join("，")}` };
+  }
+  if (unclear.length) {
+    return { ...base, comparability: "信息不足", label: "信息不足",
+      reason: `请核对${unclear.map((r) => r.dimension).join("、")}。仅凭当前摘录和提取结果，无法确定研究条件是否一致。` };
   }
   if (issues.length || gaps.length || !result.a || !result.b) {
     return { ...base, comparability: "信息不足", label: "信息不足", reason: issues.length
@@ -144,7 +241,7 @@ function supportedAction(source: Study, target: Study) {
   const reference = new RegExp(named, "iu");
   for (const sentence of normalize(fact.ref.quote).split(/(?<=[.!?。！？;；])\s*/u)) {
     const match = reference.exec(sentence);
-    if (!match || /\b(?:not|never|without|may|might|could|future|propose to|plan to)\b|并未|没有|未曾|并不|可能|拟将|未来/iu.test(sentence)) continue;
+    if (!match || hedged.test(sentence) || /\bno\b/u.test(sentence)) continue;
     const lead = sentence.slice(0, match.index).trim();
     const end = sentence.slice(match.index + match[0].length);
     const action = relation === "extends" ? /(?:\b(?:extend(?:ed|s|ing)?|expand(?:ed|s|ing)?)|拓展|扩展|扩充)/i

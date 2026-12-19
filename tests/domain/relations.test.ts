@@ -56,7 +56,11 @@ describe("evidence-bounded comparison", () => {
     }
   });
   it("checks information availability even if six required dimensions match", () => {
-    const { papers, columns } = fixture("A", "D");
+    const { papers } = fixture("A", "D");
+    const changed = papers[1];
+    changed.blockData = changed.blockData!.map((b) => b.id === "method"
+      ? { ...b, text: b.text.replace("before the close", "after the close") } : b);
+    const columns = papers.map(syntheticColumn);
     columns[1].facts.find((f) => f.dimension === "信息可用时间")!.value = "收盘后";
     expect(discoverRelations(papers, columns, "opinions")[0]).toMatchObject({
       label: "条件不同", reason: expect.stringMatching(/信息可用时间/),
@@ -101,5 +105,84 @@ describe("evidence-bounded comparison", () => {
       expect(left.refs[0].paperId).toBe("A");
       expect(right.refs[0].paperId).toBe("E");
     }
+  });
+});
+
+describe("the quote must support the relation in its actual sentence", () => {
+  it.each([
+    ["We do not extend the method of Daily Signals (2020).", "extend the method of Daily Signals (2020)."],
+    ["We don't extend the method of Daily Signals (2020).", "extend the method of Daily Signals (2020)."],
+    ["We could extend the method of Daily Signals (2020).", "extend the method of Daily Signals (2020)."],
+    ["We extend the method of Daily Signals Revisited.", "extend the method of Daily Signals"],
+    ["We do not extend the method of Daily Signals. They extend the method of Daily Signals.", "extend the method of Daily Signals."],
+  ])("does not create a method arrow from the clipped quote in %s", (text, quote) => {
+    const { papers } = fixture("A", "E");
+    const e = papers[1];
+    e.blockData = e.blockData!.map((b) => b.id === "method" ? { ...b, text } : b);
+    const cols = papers.map(syntheticColumn);
+    const lineage = cols[1].facts.find((f) => f.lineage)!;
+    lineage.ref = evidenceFrom(e, "method", quote);
+    expect(lineage.ref.status).toBe("located");
+    expect(discoverRelations(papers, cols, "evolution")[0].directed).toBe(false);
+  });
+
+  it.each([
+    ["The estimated effect was not significantly negative.", "significantly negative."],
+    ["The response was negative but statistically inconclusive.", "negative"],
+    ["We did not observe a negative effect.", "a negative effect."],
+    ["Negative controls were used.", "Negative controls"],
+    ["We did not see a negative effect. An earlier study did see a negative effect.", "a negative effect."],
+    ["样本外收益未呈显著负相关。", "负相关"],
+  ])("does not treat a partial match as an opposing result in %s", (text, quote) => {
+    const { papers } = fixture("A", "D");
+    const d = papers[1];
+    d.blockData = d.blockData!.map((b) => b.id === "result" ? { ...b, text } : b);
+    const columns = papers.map(syntheticColumn);
+    const result = columns[1].facts.find((f) => f.dimension === "结论")!;
+    result.ref = evidenceFrom(d, "result", quote);
+    expect(result.ref.status).toBe("located");
+    expect(discoverRelations(papers, columns, "opinions")[0].label).toBe("方向待核对");
+  });
+
+  it("accepts an unambiguous shortened positive/negative result, including its full sentence", () => {
+    const { papers, columns } = fixture("A", "D");
+    const result = columns[1].facts.find((f) => f.dimension === "结论")!;
+    result.ref = evidenceFrom(papers[1], "result", "significantly negative.");
+    const pair = discoverRelations(papers, columns, "opinions")[0];
+    expect(pair.label).toBe("疑似分歧");
+    expect(pair.rows[0].b?.ref.quote).toBe("The association is significantly negative.");
+  });
+
+  it("does not report a difference where the sources explicitly use one acronym", () => {
+    const { papers, columns } = fixture("A", "D");
+    columns[1].facts.find((f) => f.dimension === "方法")!.value = "OLS";
+    expect(discoverRelations(papers, columns, "opinions")[0].label).toBe("疑似分歧");
+    columns[1].facts.find((f) => f.dimension === "方法")!.value = "LASSO";
+    expect(discoverRelations(papers, columns, "opinions")[0].label).toBe("信息不足");
+  });
+
+  it("checks arbitrary method expansions against the text, not a fixed abbreviation dictionary", () => {
+    const { papers } = fixture("A", "D");
+    for (const paper of papers) {
+      paper.blockData = paper.blockData!.map((b) => b.id === "method"
+        ? { ...b, text: b.text.replace("ordinary least squares (OLS)", "generalized method of moments (GMM)") } : b);
+    }
+    const columns = papers.map(syntheticColumn);
+    columns[0].facts.find((f) => f.dimension === "方法")!.value = "generalized method of moments";
+    columns[1].facts.find((f) => f.dimension === "方法")!.value = "GMM";
+    expect(discoverRelations(papers, columns, "opinions")[0].label).toBe("疑似分歧");
+  });
+
+  it("distinguishes future outcomes in a result from a hypothetical extension", () => {
+    const { papers } = fixture("A", "D");
+    papers[1].blockData = papers[1].blockData!.map((b) => b.id === "result"
+      ? { ...b, text: "The association with future returns was significantly negative." } : b);
+    expect(discoverRelations(papers, papers.map(syntheticColumn), "opinions")[0].label).toBe("疑似分歧");
+  });
+
+  it("does not assert conflicting timing based on an unsupported model value", () => {
+    const { papers, columns } = fixture("A", "D");
+    columns[1].facts.find((f) => f.dimension === "信息可用时间")!.value = "收盘后";
+    expect(discoverRelations(papers, columns, "opinions")[0].label).toBe("信息不足");
   });
 });
