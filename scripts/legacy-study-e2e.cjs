@@ -324,7 +324,9 @@ async function execute() {
   const env=packaged ? {...process.env} : {...process.env,PP_STUDY_TEST:JSON.stringify({root,studies,run,profile,mode})};
   let electron,page;
   try {
-    electron=await _electron.launch({executablePath,
+    if(packaged) assert.equal(path.basename(executablePath),"Pianpian.exe");
+    const runtime = packaged ? {executablePath} : {executablePath: require("electron")};
+    electron=await _electron.launch({...runtime,
       args:[packaged ? "--user-data-dir="+profile : __filename,"--force-device-scale-factor=1","--disable-background-networking","--disable-backgrounding-occluded-windows",
         "--disable-renderer-backgrounding","--disable-component-update"],cwd:path.resolve(__dirname,".."),env,timeout:60000});
     if(packaged) {

@@ -162,6 +162,7 @@ async function run() {
   const { installTransport, readStats } = require("./study-transport.cjs");
   const [root, studies, out, packaged] = process.argv.slice(2).map(arg => path.resolve(arg));
   assert(root && studies && out, "Specify checkout, generated studies, reports directory and optionally packaged exe");
+  if (packaged) assert.equal(path.basename(packaged),"Pianpian.exe");
   const papers = examples(studies);
   fs.mkdirSync(out, { recursive: true });
   const dir = fs.mkdtempSync(path.join(out, "trial-"));
@@ -174,7 +175,7 @@ async function run() {
   let electron, page;
   try {
     electron = await _electron.launch({
-      executablePath: packaged || require(require.resolve("electron", { paths: [root] })),
+      ...(packaged ? {executablePath: packaged} : {executablePath: require("electron")}),
       args: [...(packaged ? [] : [__filename]), "--force-device-scale-factor=1", "--disable-background-networking", "--disable-backgrounding-occluded-windows",
         "--disable-renderer-backgrounding", "--disable-component-update", "--user-data-dir=" + profile],
       cwd: root,
@@ -258,6 +259,8 @@ async function run() {
     assert.equal(await page.locator(".research-inline-citation").count(), 2);
     const answer = await page.locator(".research-message.is-assistant .research-message-content").last().innerText();
     report.rawChatMarker = papers.some(paper => answer.includes(paper.id));
+    assert.equal(report.rawChatMarker,false);
+    assert(answer.includes("引用待核对"));
     await button("加入笔记").scrollIntoViewIfNeeded();
     await capture("01-chat");
     await click("加入笔记");

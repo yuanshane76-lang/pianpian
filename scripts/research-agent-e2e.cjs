@@ -22,6 +22,7 @@ function syntheticPdf() {
 }
 
 if (process.versions.electron) {
+  require("./quiet-window.cjs").quietDesktop();
   const { app, dialog, ipcMain } = require("electron");
   app.setPath("userData", process.env.ZHIYAN_AGENT_USER_DATA);
   app.setPath("sessionData", path.join(process.env.ZHIYAN_AGENT_USER_DATA, "session"));
@@ -319,7 +320,13 @@ if (process.versions.electron) {
       report.checks.push("Stop cancels a pending approval without hanging");
 
       await send("生成一份阅读笔记文档");
-      await page.getByRole("button", { name: "保存 Markdown 文档", exact: true }).click();
+      await page.getByRole("button", { name: "预览研究笔记", exact: true }).click();
+      await page.getByRole("button", { name: "另存为新笔记", exact: true }).click();
+      await page.getByRole("button", { name: "预览导出", exact: true }).click();
+      assert(!fs.existsSync(savedDocument));
+      await page.getByRole("button", { name: "保存到本机", exact: true }).click();
+      await page.getByText(/笔记已保存/).waitFor();
+      await page.getByRole("button", { name: "关闭研究笔记", exact: true }).click();
       await page.waitForFunction(() => !document.querySelector('[aria-label="停止回答"]'));
       assert(fs.readFileSync(savedDocument, "utf8").includes("# 阅读笔记"));
       await capture("04-document.png");
