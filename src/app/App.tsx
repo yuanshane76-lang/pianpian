@@ -147,6 +147,7 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [storageError, setStorageError] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [setupDeferred, setSetupDeferred] = useState(false);
   const [serviceSettings, setServiceSettings] = useState<PublicServiceSettings>(() =>
     toPublicServiceSettings(DEFAULT_SERVICE_SETTINGS),
   );
@@ -1668,10 +1669,11 @@ export default function App() {
   ) : null;
   const updateCenter = <UpdateCenter showTrigger={false} busy={isBusy || importing || activeParsing.current.size > 0 || activeUploads.current.size > 0} />;
   const setupRequired = isDesktop && (settingsReadFailed
-    || settingsLoaded && getMissingServiceCredentials(serviceSettings).length > 0);
+    || !setupDeferred && settingsLoaded && getMissingServiceCredentials(serviceSettings).length > 0);
   const settingsDialog = settingsOpen || setupRequired ? (
     <ServiceSettingsDialog
       required={setupRequired}
+      onDefer={() => { setSetupDeferred(true); setSettingsOpen(false); }}
       initialSettings={settingsLoaded ? serviceSettings : undefined}
       readFailed={settingsReadFailed}
       onClose={() => setSettingsOpen(false)}

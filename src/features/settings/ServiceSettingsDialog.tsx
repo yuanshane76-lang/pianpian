@@ -13,6 +13,7 @@ import { Pianpian } from "../../brand/Pianpian";
 
 interface Props {
   required?: boolean;
+  onDefer?: () => void;
   initialSettings?: PublicServiceSettings;
   readFailed?: boolean;
   onClose: () => void;
@@ -21,7 +22,7 @@ interface Props {
 
 const defaultView = toPublicServiceSettings(DEFAULT_SERVICE_SETTINGS);
 
-export function ServiceSettingsDialog({ onClose, onSaved, required = false, initialSettings, readFailed = false }: Props) {
+export function ServiceSettingsDialog({ onClose, onSaved, onDefer, required = false, initialSettings, readFailed = false }: Props) {
   const [current, setCurrent] = useState<PublicServiceSettings>(initialSettings ?? defaultView);
   const [loaded, setLoaded] = useState(Boolean(initialSettings));
   const [readError, setReadError] = useState(readFailed);
@@ -219,18 +220,24 @@ export function ServiceSettingsDialog({ onClose, onSaved, required = false, init
       <section ref={dialogRef} tabIndex={-1} className="settings-dialog" role="dialog" aria-modal="true" aria-label="服务配置" aria-describedby={required ? "service-setup-description" : undefined}>
         <header className="settings-header">
           <div><Settings2 size={19} /><h2>服务配置</h2></div>
-          {required ? <span className="settings-required-label">使用前需配置</span> : <button className="icon-button" type="button" aria-label="关闭配置" title="关闭配置" onClick={onClose}><X size={18} /></button>}
+          {required ? <span className="settings-required-label">服务引导</span> : <button className="icon-button" type="button" aria-label="关闭配置" title="关闭配置" onClick={onClose}><X size={18} /></button>}
         </header>
         <div className="settings-body">
           {!desktop ? <p className="settings-notice">密钥只支持在桌面程序中加密保存。请打开 ZIP 内的 Pianpian.exe 进行配置。</p> : null}
           {required ? <section className="settings-setup" aria-label="服务配置引导">
-            <div className="settings-setup-heading"><Pianpian /><strong>完成配置后开始使用</strong>
+            <div className="settings-setup-heading"><Pianpian /><strong>完成配置后开始使用全部服务</strong>
               {loaded && !readError ? <span>已完成 {2 - missing.length} / 2</span> : null}</div>
             <p id="service-setup-description">你好，我是篇篇。先连接一个模型服务和 MinerU，我们就能一起读论文了。需要填写 API Key 和 MinerU Token，支持分步保存，补齐后自动进入文献库。</p>
             {loaded && !readError ? <ol className="settings-setup-steps">
               <li data-complete={!missing.includes("model")}><CheckCircle2 size={15} aria-hidden="true" />模型服务 <span>{missing.includes("model") ? "待填写" : "已保存"}</span></li>
               <li data-complete={!missing.includes("parser")}><CheckCircle2 size={15} aria-hidden="true" />MinerU 解析 <span>{missing.includes("parser") ? "待填写" : "已保存"}</span></li>
             </ol> : null}
+            {loaded && !readError && onDefer && <p>
+              {current.mineru.configured
+                ? "已配置 MinerU。导入后会自动上传解析并使用账号额度，模型服务可以稍后设置。"
+                : "也可以先在本机保存原件。配置 MinerU 后，待解析文件会自动上传并使用账号额度。"}
+              {Object.values(keys).some(Boolean) && " 离开不会保存未提交的输入。"}
+            </p>}
           </section> : null}
           {readError ? <div className="settings-notice" role="alert"><p>无法读取已保存的服务配置。请先重新读取，不会覆盖原有密钥。</p><button type="button" className="secondary-button compact" disabled={busy} onClick={retryRead}>重新读取配置</button></div> : null}
           {!loaded && !readError && desktop ? <p role="status">正在读取服务配置…</p> : null}
@@ -366,6 +373,11 @@ export function ServiceSettingsDialog({ onClose, onSaved, required = false, init
           <span><KeyRound size={14} /> 已保存密钥不会回显</span>
           {error ? <p role="alert" className="settings-error">{error}</p> : null}
           {feedback ? <p role="status" className="settings-success">{feedback}</p> : null}
+          {required && loaded && !readError && onDefer && (
+            <button className="secondary-button compact" type="button" disabled={busy} onClick={onDefer}>
+              {current.mineru.configured ? "先进入文献库" : "先整理本地文献"}
+            </button>
+          )}
           <button className="primary-button" type="button" disabled={busy || !desktop || !loaded || readError} onClick={save}>
             {busy ? <LoaderCircle size={15} className="spin" /> : null}保存配置
           </button>

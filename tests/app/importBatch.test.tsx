@@ -33,10 +33,10 @@ const blocks = [
   { id: "one", pageNumber: 1, kind: "paragraph", order: 0, text: "Evidence", bbox: [.1,.1,.7,.2] },
   { id: "two", pageNumber: 1, kind: "paragraph", order: 1, text: "Unknown position" },
 ];
-async function mount(configured = true, opts: { partial?: boolean; beforeSave?: () => Promise<void>; fail?: string; gate?: () => Promise<void> } = {}) {
+async function mount(configured = true, opts: { desktop?: boolean; partial?: boolean; beforeSave?: () => Promise<void>; fail?: string; gate?: () => Promise<void> } = {}) {
   const settings = toPublicServiceSettings({ ...DEFAULT_SERVICE_SETTINGS,
     mineru: { ...DEFAULT_SERVICE_SETTINGS.mineru, apiKey: configured ? "offline-test" : "" } });
-  window.zhiyan = { stream: vi.fn() as never, invoke: vi.fn(async (channel, arg) => {
+  window.zhiyan = { isDesktop: opts.desktop, stream: vi.fn() as never, invoke: vi.fn(async (channel, arg) => {
     if (channel === "zhiyan:settings:get") return settings;
     if (channel === "zhiyan:documents:states") return arg.map(({ paperId }: {paperId:string}) =>
       ({ paperId, result: done.get(paperId), task: done.has(paperId) ? { state: "done" } : null }));
@@ -180,4 +180,19 @@ it("本地保存中断不伪报成功，重选文件恢复同一项", async () =
   expect(starts).toEqual(["original.pdf"]);
   expect(queue().querySelectorAll("li")).toHaveLength(1);
   expect(queue().textContent).toContain("就绪 1");
+});
+
+it("桌面空档案允许先整理本地文献，未配置零上传，可从记录再开配置", async () => {
+  await mount(false, { desktop: true });
+  const button = [...panel.querySelectorAll("button")].find(b => b.textContent === "先整理本地文献");
+  expect(button).toBeDefined();
+  await act(async () => button!.click());
+  expect(panel.querySelector(".settings-overlay")).toBeNull();
+  expect(panel.querySelector(".workspace-shell")!.hasAttribute("inert")).toBe(false);
+  await add(["offline.pptx"]);
+  expect(queue().textContent).toContain("等待配置");
+  expect(starts).toEqual([]);
+  await act(async () => [...queue().querySelectorAll("button")].find(b => b.textContent === "去配置")!.click());
+  expect(panel.querySelector(".settings-overlay")).not.toBeNull();
+  expect(starts).toEqual([]);
 });
