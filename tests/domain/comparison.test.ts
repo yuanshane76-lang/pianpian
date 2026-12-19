@@ -15,6 +15,18 @@ const quote = a.blockData![0].text;
 const fact = { dimension: "方法", statement: "以日度样本回归", value: "OLS", blockId:"method", quote, paperId:"A" };
 
 describe("selected and versioned study evidence", () => {
+  it("distinguishes a preview of a fresh source from a failed request", () => {
+    expect(combineSegments(a,1,[])).toMatchObject({status:"ready",covered:0});
+    expect(combineSegments(a,1,[],"服务不可用")).toMatchObject({status:"failed",covered:0});
+  });
+  it("retains the quote but never promotes a missing slide location to a verified source", () => {
+    const slide={...a,sourceFormat:"pptx" as const,blockData:[{...a.blockData![0],bbox:undefined}]};
+    const result=parseSegment(slide,planStudy(slide,"估计方法",["方法"])[0],JSON.stringify({facts:[fact]}));
+    expect(result.facts).toHaveLength(1);
+    expect(result.facts[0].ref).toMatchObject({status:"unplaced",quote});
+    expect(result.facts[0].ref.page).toBeUndefined();
+    expect(resolveEvidence({...result.facts[0].ref,verified:true},[slide]).verified).toBe(false);
+  });
   it("separates identically named blocks and invalidates changed contents", () => {
     const ref = evidenceFrom(a,"method",quote);
     expect(ref.status).toBe("located");

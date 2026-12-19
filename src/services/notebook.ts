@@ -42,7 +42,7 @@ function isEntry(entry: NoteEntry) {
     && Array.isArray(entry.refs) && entry.refs.every(ref => ref && typeof ref.paperId === "string"
       && typeof ref.title === "string" && typeof ref.quote === "string" && typeof ref.blockId === "string"
       && typeof ref.revision === "string" && Array.isArray(ref.authors) && ref.authors.every(name => typeof name === "string")
-      && ["located", "stale", "missing", "metadata", "abstract", "unverified"].includes(ref.status));
+      && ["located", "stale", "missing", "metadata", "abstract", "unverified", "unplaced"].includes(ref.status));
 }
 
 function load(): Library {

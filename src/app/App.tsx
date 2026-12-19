@@ -1,3 +1,4 @@
+import { hasPageBounds } from "../domain/pdfLayout";
 import { useNotebook } from "../features/notebook/Notebook";
 import { StudyContext, type StudyLaunch } from "../features/study/StudyContext";
 import { StudyDesk } from "../features/study/StudyDesk";
@@ -1802,7 +1803,7 @@ export default function App() {
           if (!target || !canOpenPaper(target, pipelineStates[paperId])) return false;
           if (!citation) return true;
           const block = target.blockData?.find(b => b.id === citation.blockId);
-          return Boolean(block && citation.quote && citation.paperId === target.id &&
+          return Boolean(block && hasPageBounds(block) && citation.quote && citation.paperId === target.id &&
             getDocumentSourceSignature(target.blockData!) === signature && block.pageNumber === citation.pageNumber &&
             block.text.replace(/\s+/g, " ").includes(citation.quote));
         }}

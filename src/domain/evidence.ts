@@ -1,3 +1,4 @@
+import { hasPageBounds } from "./pdfLayout";
 import { getDocumentSourceSignature } from "./documentBlocks";
 import type { PaperRecord } from "./library";
 
@@ -11,7 +12,7 @@ export interface EvidenceRef {
   doi?: string;
   page?: number;
   quote: string;
-  status: "located" | "stale" | "missing" | "metadata" | "unverified" | "abstract";
+  status: "located" | "stale" | "missing" | "metadata" | "unverified" | "abstract" | "unplaced";
   /** Only an explicit human check can set this flag. */
   verified?: boolean;
 }
@@ -40,7 +41,12 @@ export function evidenceFrom(paper: PaperRecord, blockId: string, quote: string,
     status: "unverified",
   };
   if (!base.quote || revision !== versionOf(paper)) return base;
-  if (block && normalizeQuote(block.text).includes(base.quote)) return { ...base, status: "located" };
+  if (block && normalizeQuote(block.text).includes(base.quote)) {
+    if ((paper.sourceFormat==="pptx" || paper.sourceFormat==="ppt") && !hasPageBounds(block)) {
+      return {...base,page:undefined,status:"unplaced"};
+    }
+    return { ...base, status: "located" };
+  }
   if (!paper.blockData?.length && blockId === "@abstract" && normalizeQuote(paper.abstract ?? "").includes(base.quote)) {
     return { ...base, status: "abstract", page: undefined };
   }
@@ -56,5 +62,5 @@ export function resolveEvidence(ref: EvidenceRef, papers: PaperRecord[]): Eviden
   if (ref.status === "stale" || ref.revision !== fresh.revision || fresh.status !== ref.status || fresh.page !== ref.page) {
     return { ...ref, status: "stale", verified: false };
   }
-  return { ...fresh, verified: ref.verified };
+  return { ...fresh, verified: fresh.status==="located" && ref.verified };
 }

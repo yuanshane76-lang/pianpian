@@ -171,3 +171,12 @@ describe("notebook export through the desktop save boundary", () => {
     expect(result).toContain("待核对");
   });
 });
+
+it("does not export page or verification claims for unplaced slide text", async () => {
+  const file=path.join(dir,"slide.md");
+  await exportNotebook(dialogs(file),{title:"课件",format:"markdown",
+    entries:[{kind:"source",text:"原文摘录",refs:[{...source,status:"unplaced"}]}]});
+  const text=await readFile(file,"utf8");
+  expect(text).toContain("未定位");
+  expect(text).not.toMatch(/第 3 页|已核对原文/);
+});

@@ -26,7 +26,7 @@ interface Position {
 
 const labels = { source: "作者原文", inference: "篇篇推断", personal: "我的备注" };
 const statuses = {
-  located: "已定位原文，待核对", missing: "来源已移除", stale: "原文版本已变化",
+  unplaced: "幻灯片缺少坐标，未定位", located: "已定位原文，待核对", missing: "来源已移除", stale: "原文版本已变化",
   metadata: "仅书目信息", unverified: "未能核实出处", abstract: "仅摘要",
 };
 

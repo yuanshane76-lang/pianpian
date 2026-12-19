@@ -10,6 +10,7 @@ const FORMATS = {
 };
 const KINDS = { source: "作者原文", inference: "篇篇推断", personal: "我的备注" };
 const STATUS = {
+  unplaced: "幻灯片缺少坐标，未定位",
   located: "已定位原文，待核对",
   stale: "原文版本已变化，待核对",
   missing: "来源已移除，待核对",
@@ -43,7 +44,7 @@ function reference(item) {
   const authors = (item.authors ?? []).map((name) => label(name, 500)).filter(Boolean);
   const title = label(item.title || "题名未提供", 2000);
   const year = Number.isInteger(item.year) && item.year > 0 ? String(item.year) : "";
-  const page = !["metadata", "abstract"].includes(item.status) && Number.isInteger(item.page) && item.page > 0
+  const page = !["metadata", "abstract", "unplaced"].includes(item.status) && Number.isInteger(item.page) && item.page > 0
     ? `第 ${item.page} 页` : "";
   const doi = label(item.doi ?? "", 1024).replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/i, "");
   const citation = [authors.join("、"), year, `《${title}》`, page].filter(Boolean).join("，");

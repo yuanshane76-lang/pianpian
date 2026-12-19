@@ -128,6 +128,7 @@ async function extract(count){
   await click("核对范围并提取");
   const preview=await loc(".study-dialog").innerText();
   assert(preview.includes("预计 "+count+" 次"),preview.slice(-280));
+  assert(!preview.includes("提取失败"),"Fresh materials must not be labelled as failed");
   log.selections.push(preview);
   await click("确认提取");
   await btn("核对范围并提取").waitFor({timeout:15000});

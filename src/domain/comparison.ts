@@ -74,7 +74,7 @@ export function parseSegment(paper:PaperRecord, part:Segment, raw:string): Segme
     const block = part.blocks.find(block=>block.id===item.blockId);
     if (!statement || !quote || !block || !normalizeQuote(block.text).includes(quote)) continue;
     const ref = evidenceFrom(paper, block.id, quote, part.revision);
-    if (ref.status !== "located" && ref.status !== "abstract") continue;
+    if (ref.status !== "located" && ref.status !== "abstract" && ref.status !== "unplaced") continue;
     const fact:EvidenceFact = { dimension:item.dimension, statement, value:string(item.value,125), ref };
     if (item.dimension==="结论" && ["positive","negative","neutral","uncertain"].includes(item.direction)) fact.direction=item.direction;
     if (item.dimension==="方法来源" && ["cites","reuses","extends"].includes(item.lineage?.relation) && string(item.lineage.title)) {
@@ -118,7 +118,7 @@ export function combineSegments(paper:PaperRecord, total:number, parts:SegmentRe
         item.ref.quote===f.ref.quote && item.statement===f.statement)) facts.push(f);
   }
   const incomplete = Boolean(error) || total > parts.length || rejected>0;
-  const status = !total ? scopeOf(paper) : !parts.length ? "failed" : incomplete ? "partial" : scopeOf(paper);
+  const status = !total || (!parts.length && !error) ? scopeOf(paper) : !parts.length ? "failed" : incomplete ? "partial" : scopeOf(paper);
   const missing = !incomplete && status==="ready" && parts.length
     ? parts[0].missing.filter(k=>parts.every(part=>part.missing.includes(k)) && !facts.some(f=>f.dimension===k)) : [];
   return { paperId:paper.id,revision:versionOf(paper),facts,covered:parts.length,total,status,missing,

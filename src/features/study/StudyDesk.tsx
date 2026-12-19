@@ -34,6 +34,11 @@ function factId(f:EvidenceFact) {
 function toggle(list:string[], value:string) {
   return list.includes(value) ? list.filter(v=>v!==value) : [...list,value];
 }
+function availabilityLabel(paper:PaperRecord,column:EvidenceColumn) {
+  if(paper.parseError && column.status==="unavailable") return "解析失败 · 正文不可用";
+  if(column.total && !column.covered && !column.error) return scopeLabels[column.status]+" · 尚未提取";
+  return scopeLabels[column.status];
+}
 function missing(column:EvidenceColumn,k:string) {
   if (["metadata","unavailable","failed"].includes(column.status)) return scopeLabels[column.status];
   if (!column.covered) return "尚未提取";
@@ -150,7 +155,7 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
     </div>
     <div className="study-meta">
       <span role="status">{storageError ? "本地对比记录无法读写，请检查可用空间。当前操作可能无法恢复。": progress||notice||
-        (s.mode!=="matrix" && s.topic ? `知识页 · ${s.topic}` : `${s.fields.length} 项维度 · ${rows.filter(r=>r.column.covered).length} 篇已分析 · 仅比较所选材料`)}</span>
+        (s.mode!=="matrix" && count>0 ? `还有 ${count} 个片段待提取。请先核对范围。` : s.mode!=="matrix" && s.topic ? `知识页 · ${s.topic}` : `${s.fields.length} 项维度 · ${rows.filter(r=>r.column.covered).length} 篇已分析 · 仅比较所选材料`)}</span>
       {onNote && <button onClick={()=>addToNotes(selected)} disabled={!selected.length}>加入笔记 · {selected.length}</button>}
     </div>
     {s.mode!=="matrix" && relations ? relations(rows.map(row=>row.column)) :
@@ -164,7 +169,7 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
               <button aria-label={`右移 ${p.title}`} disabled={busy||n===chosen.length-1} onClick={()=>move(p.id,1)}><ArrowRight size={13}/></button></div>
             </div>
             <strong title={p.title}>{p.title}</strong>
-            <div className="study-status">{scopeLabels[column.status]}{column.total>0 && ` · ${column.covered}/${column.total} 段`}
+            <div className="study-status">{availabilityLabel(p,column)}{column.total>0 && ` · ${column.covered}/${column.total} 段`}
               {column.error && <button disabled={busy||!needed.length} onClick={()=>preview(p.id)}>重试此篇</button>}</div>
             {column.error && <small title={column.error}>{column.error}</small>}
           </th>)}</tr></thead>
@@ -188,10 +193,10 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
           const ref=resolveEvidence(f.ref,papers);
           const key=factId(f);
           return <article key={key}><strong>篇篇解读</strong><p>{f.statement}</p>
-            <div className="study-cap"><span>{ref.status==="abstract"?"摘要":ref.status==="located"?`第 ${ref.page} 页 · 原句已定位`:"原句待核对"}</span></div>
+            <div className="study-cap"><span>{ref.status==="unplaced"?"幻灯片摘录 · 缺少坐标，未定位":ref.status==="abstract"?"摘要":ref.status==="located"?`第 ${ref.page} 页 · 原句已定位`:"原句待核对"}</span></div>
             <blockquote>{ref.quote}</blockquote>
             {ref.status==="located" && <button onClick={()=>{preserve();onJump(ref);}} disabled={busy}><BookOpen size={14}/>打开原页</button>}
-            <label><input type="checkbox" checked={s.checked.includes(key)} onChange={()=>patch({checked:toggle(s.checked,key)})}/>我已确认原文支持此解读</label>
+            {ref.status==="located" && <label><input type="checkbox" checked={s.checked.includes(key)} onChange={()=>patch({checked:toggle(s.checked,key)})}/>我已确认原文支持此解读</label>}
             {onNote && <label><input type="checkbox" checked={s.selected.includes(key)} onChange={()=>patch({selected:toggle(s.selected,key)})}/>选择这条证据</label>}
           </article>;
         })}
@@ -253,7 +258,7 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
       {dialog==="preview" && <>
         <p>将向 {model} 发送研究问题、维度及下列论文的编号、题名和所选原文片段。仅使用当前材料，不联网检索。已完成的片段会复用。</p>
         <div className="study-list">{todo.map(({p,needed,column})=><details key={p.id}>
-          <summary>{p.title} · {scopeLabels[column.status]} · {needed.length} 次请求</summary>
+          <summary>{p.title} · {availabilityLabel(p,column)} · {needed.length} 次请求</summary>
           {needed.map(seg=><details key={seg.index}><summary>第 {seg.index+1} 段 · {seg.blocks.length} 个阅读块</summary>
             {seg.blocks.map(b=><p key={b.id}>{b.pageNumber?`第 ${b.pageNumber} 页`:"摘要"} · {b.text}</p>)}</details>)}
         </details>)}</div>
