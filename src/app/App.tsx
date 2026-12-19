@@ -57,7 +57,8 @@ import { loadAnalysisCache, saveAnalysisCache } from "../services/analysisCache"
 import { loadGroups, loadPapers, prepareImportFile, saveGroups, saveLibraryGroupsAndPapers, savePapers } from "../services/library";
 import { deleteOriginalPdf } from "../services/originalPdf";
 import { getAnalysisAvailability, getTranslationTarget, isVisualBlock } from "../domain/readingFlow";
-import { canOpenPaper, hasCompletePageBounds, type PaperPipelineState } from "../domain/pipeline";
+import { useImportQueue, useParseQueue } from "./useImportQueue";
+import { canOpenPaper, hasReadableLayout, type PaperPipelineState } from "../domain/pipeline";
 import { parseChartReading, parseEquationReading, parseParagraphInsight, parseReadingGuide } from "../domain/learning";
 import { loadChartImage } from "../services/chartImage";
 import { extractAcademicVocabulary, type AcademicTerm } from "../domain/vocabulary";
@@ -251,7 +252,7 @@ export default function App() {
           if (!state || (taskGenerations.current.get(paper.id) ?? 0) !== snapshotGenerations.get(paper.id)
             || activeUploads.current.has(paper.id) || activeParsing.current.has(paper.id)) return paper;
           if (state.task?.state === "done" && state.result?.blocks?.length && !state.layoutRecoveryNeeded) {
-            const positioned = Boolean(paper.sourceFormat && paper.sourceFormat !== "pdf") || hasCompletePageBounds(state.result.blocks);
+            const positioned = hasReadableLayout(paper, state.result.blocks);
             return {
               ...paper,
               blockData: state.result.blocks,
@@ -267,7 +268,7 @@ export default function App() {
             return { ...paper, parseStatus: "pending", mineruBatchId: state.task.batchId, parseError: undefined };
           }
           if (state.task?.state === "failed") {
-            return { ...paper, parseStatus: "pending", mineruBatchId: state.task.batchId, parseError: state.task.error || "MinerU 解析失败，可重试" };
+            return { ...paper, parseStatus: "pending", mineruBatchId: state.task.batchId, parseError: state.task.error || paper.parseError || "MinerU 解析失败，可重试" };
           }
           return paper;
         }));
@@ -287,7 +288,7 @@ export default function App() {
             updatePipeline(paper.id, { stage: "mineru-downloading", source: "mineru", mineruMessage: "正在恢复已有 MinerU 任务的段落坐标…" });
             void pollMineru(paper);
           } else if (item.task?.state === "done" && item.result?.blocks?.length) {
-            const positioned = Boolean(paper.sourceFormat && paper.sourceFormat !== "pdf") || hasCompletePageBounds(item.result.blocks);
+            const positioned = hasReadableLayout(paper, item.result.blocks);
             updatePipeline(paper.id, { stage: positioned ? "ready" : "failed", source: "mineru", error: positioned ? undefined : "MinerU 坐标不完整，请重新解析" });
           } else if (item.task?.batchId && ["waiting-file", "pending", "running", "converting", "downloading"].includes(item.task.state || "")) {
             updatePipeline(paper.id, {
@@ -299,7 +300,9 @@ export default function App() {
             });
             void pollMineru(paper);
           } else if (item.task?.state === "failed") {
-            updatePipeline(paper.id, { stage: "failed", source: "mineru", error: item.task.error || "MinerU 解析失败，可重试" });
+            updatePipeline(paper.id, { stage: "failed", source: "mineru", error: item.task.error || paper.parseError || "MinerU 解析失败，可重试" });
+          } else if (!item.task && paper.parseError) {
+            updatePipeline(paper.id, { stage: "failed", source: "mineru", error: paper.parseError });
           } else if (!item.task && paper.parseStatus === "pending") {
             queuedImports.current.add(paper.id);
           }
@@ -581,49 +584,48 @@ export default function App() {
     }
   }
 
-  async function handleImport(file: File): Promise<void> {
-    if (importingRef.current) return;
-    importingRef.current = true;
-    setImporting(true);
-    setIsBusy(true);
-    setErrorMessage(null);
-    try {
-      const { paper } = await prepareImportFile(file);
-      const existing = papersRef.current.find((item) => item.id === paper.id
-        || paper.originalId && item.originalId === paper.originalId);
-      const imported = existing ?? paper;
-      // 重新导入同步识别结果：旧记录（如 PPT 导出的 PDF）可升级为 PPT 场景。
-      if (existing && (existing.readingMode !== paper.readingMode || existing.sourceFormat !== paper.sourceFormat)) {
-        const formatPatch = { sourceFormat: paper.sourceFormat, readingMode: paper.readingMode, deckAspect: paper.deckAspect };
-        setPapers((current) => current.map((item) => item.id === existing.id ? { ...item, ...formatPatch } : item));
-        papersRef.current = papersRef.current.map((item) => item.id === existing.id ? { ...item, ...formatPatch } : item);
+  const importQueue = useImportQueue(saveIncoming, busy => {
+    importingRef.current = busy;
+    setImporting(busy);
+    if (!busy) setIsBusy(false);
+  }, setErrorMessage);
+  const handleImport = importQueue.enqueue;
+  const handleEnhance = useParseQueue(startParse, id => papersRef.current.find(paper => paper.id === id));
+
+  async function saveIncoming(file: File, focus: boolean) {
+    const { paper } = await prepareImportFile(file);
+    if (!alive.current) throw Error("本地保存中断");
+    const existing = papersRef.current.find(item => item.id === paper.id
+      || paper.originalId && item.originalId === paper.originalId);
+    const imported = existing ?? paper;
+    // The receipt points at the original. Reimport can update format recognition
+    // but never starts a second upload or overwrites edited metadata.
+    if (existing) {
+      if (existing.readingMode !== paper.readingMode || existing.sourceFormat !== paper.sourceFormat) {
+        const format = { sourceFormat: paper.sourceFormat, readingMode: paper.readingMode, deckAspect: paper.deckAspect };
+        const patch = (item: PaperRecord) => item.id === existing.id ? { ...item, ...format } : item;
+        papersRef.current = papersRef.current.map(patch);
+        setPapers(current => current.map(patch));
       }
-      invalidateAnalysisRequests();
-      if (!existing) papersRef.current = [paper, ...papersRef.current];
-      setPapers((current) => existing ? current : [paper, ...current]);
-      setSelectedPaperId(imported.id);
-      setSelectedBlock(null);
-      setSelectionText("");
-      setAnswer(null);
-      setView("library");
-      if (!existing || !canOpenPaper(existing, pipelineStates[existing.id])) {
-        queuedImports.current.add(imported.id);
-        if (serviceSettingsRef.current.mineru.configured) {
-          queuedImports.current.delete(imported.id);
-          void handleEnhance(imported);
-        } else {
-          updatePipeline(imported.id, { stage: "partial", source: "mineru", error: undefined,
-            mineruMessage: "原始 PDF 已保存，配置 MinerU 后自动解析" });
-        }
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "未知错误";
-      setErrorMessage(`导入失败 ${file.name}：${message}`);
-    } finally {
-      setIsBusy(false);
-      importingRef.current = false;
-      setImporting(false);
+    } else {
+      const next = [paper, ...papersRef.current];
+      if (!savePapers(next)) throw Error("文献库保存失败，请检查本机存储空间后重试");
+      papersRef.current = next;
+      setPapers(current => [paper, ...current]);
     }
+    if (focus) {
+      handleSelectPaper(imported.id);
+      setView("library");
+    }
+    if (!existing) {
+      if (serviceSettingsRef.current.mineru.configured) handleEnhance(imported);
+      else {
+        queuedImports.current.add(imported.id);
+        updatePipeline(imported.id, { stage: "partial", source: "mineru", error: undefined,
+          mineruMessage: "原件已保存，配置 MinerU 后自动解析" });
+      }
+    }
+    return { paperId: imported.id, duplicateOf: existing?.title || (existing ? "已有文献" : undefined) };
   }
 
   function taskIsCurrent(paper: PaperRecord) {
@@ -647,7 +649,7 @@ export default function App() {
         if (!taskIsCurrent(paper)) return;
         if (task.state === "done" && task.result) {
           const result = task.result;
-          const positioned = hasCompletePageBounds(result.blocks);
+          const positioned = hasReadableLayout(paper, result.blocks);
           setPapers((current) => current.map((item) => item.id === paper.id ? {
             ...item, blockData: result.blocks, blocks: result.blocks.length, parseVersion: 2,
             parseStatus: positioned ? "ready" : "pending",
@@ -695,8 +697,7 @@ export default function App() {
     }
   }
 
-  async function handleEnhance(requestedPaper?: PaperRecord) {
-    const targetPaper = requestedPaper ?? selectedPaper;
+  async function startParse(targetPaper: PaperRecord) {
     if (!targetPaper?.originalId) { setActionError("请先重新导入原始 PDF"); return; }
     const bridge = getDesktopBridge();
     if (!bridge) { setActionError("MinerU 增强解析需要桌面版"); return; }
@@ -721,7 +722,7 @@ export default function App() {
           }>("zhiyan:documents:state", paper.originalId);
           if (snapshot.layoutRecoveryNeeded || (snapshot.task?.batchId &&
             (["pending", "running", "converting", "downloading"].includes(snapshot.task.state || "") ||
-              snapshot.task.state === "done" && hasCompletePageBounds(snapshot.result?.blocks)))) {
+              snapshot.task.state === "done" && hasReadableLayout(paper, snapshot.result?.blocks)))) {
             if (!taskIsCurrent(paper)) return;
             setActionError(null);
             updatePipeline(paper.id, {
@@ -729,7 +730,7 @@ export default function App() {
               source: "mineru", error: undefined, mineruState: snapshot.task?.state,
               mineruMessage: "正在继续已有 MinerU 任务…",
             });
-            void pollMineru(paper);
+            await pollMineru(paper);
             return;
           }
         } catch {
@@ -738,12 +739,12 @@ export default function App() {
       }
       setActionError(null);
       updatePipeline(paper.id, { stage: "mineru-uploading", source: "mineru", error: undefined, mineruProgress: undefined, mineruState: undefined });
-      setProcessing((current) => ({ ...current, [paper.id]: "正在上传 PDF 到 MinerU…" }));
+      setProcessing((current) => ({ ...current, [paper.id]: "正在上传原件到 MinerU…" }));
       const task = await bridge.invoke<{ batchId: string }>("zhiyan:mineru:start", paper.originalId);
       if (!taskIsCurrent(paper)) return;
       setPapers((current) => current.map((item) => item.id === paper.id ? { ...item, parseStatus: "pending", parseError: undefined, mineruBatchId: task.batchId } : item));
-      updatePipeline(paper.id, { stage: "mineru-processing", source: "mineru", mineruState: "pending", mineruMessage: "PDF 已上传，等待 MinerU 开始解析…" });
-      void pollMineru(paper);
+      updatePipeline(paper.id, { stage: "mineru-processing", source: "mineru", mineruState: "pending", mineruMessage: "原件已上传，等待 MinerU 开始解析…" });
+      await pollMineru(paper);
     } catch (cause) {
       if (!taskIsCurrent(paper)) return;
       if (!serviceSettingsRef.current.mineru.configured) {
@@ -934,6 +935,8 @@ export default function App() {
     if (!paper) return;
     invalidateAnalysisRequests();
     if (paper.originalId) await deleteOriginalPdf(paper.originalId);
+    queuedImports.current.delete(paperId);
+    importQueue.forgetPaper(paperId);
     setPapers((current) => removePaper(current, paperId));
     setLibraryWiki(current => current.error ? current : { ...current, pages: removeWikiPaper(current.pages, paperId) });
     setWikiKnowledgeFailures(current => { const next = { ...current }; delete next[paperId]; return next; });
@@ -1864,6 +1867,8 @@ export default function App() {
         onQueryChange={setQuery}
         onSelect={handleSelectPaper}
         onImport={handleImport}
+        importQueue={importQueue}
+        allPapers={papers}
         onOpenReader={handleOpenReader}
         onStartMineru={handleStartMineru}
         onToggleFavorite={handleToggleFavorite}

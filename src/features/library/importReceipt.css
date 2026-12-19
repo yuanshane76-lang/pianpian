@@ -1,0 +1,24 @@
+.import-queue {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+.import-queue summary { cursor: pointer; padding: 8px 10px; line-height: 1.65; }
+.import-queue summary span { display: inline-block; margin-left: 8px; color: var(--muted-strong); }
+.import-queue ol { max-height: min(26vh, 240px); margin: 0; padding: 0 10px; overflow-y: auto; }
+.import-queue li, .receipt-actions { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+.import-queue li div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.import-queue b { font-weight: 550; }
+.import-queue small { display: block; font-size: 11px; line-height: 1.6; color: var(--muted-strong); }
+.import-queue li[data-status="failed"] small { color: var(--danger-ink); }
+.import-queue button, .import-queue label { padding: 4px; border: 0; color: var(--accent); background: transparent; cursor: pointer; font-size: inherit; }
+.import-queue button:hover, .import-queue label:hover { text-decoration: underline; }
+.receipt-actions { justify-content: flex-end; padding: 3px 8px; }
+.receipt-actions:empty { display: none; }
+.paper-list-panel .import-error-text { max-height: 4.5em; overflow-y: auto; }
+@media (max-height: 760px) {
+  .import-queue ol { max-height: 17vh; }
+}

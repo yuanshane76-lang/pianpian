@@ -1,4 +1,7 @@
-import { AlertTriangle, ArrowUpRight, BookMarked, FilePlus2, FolderOpen, Pencil, Sparkles, Trash2, Waypoints } from "lucide-react";
+import { hasPageBounds } from "../../domain/pdfLayout";
+import { ImportButton, ImportReceipt } from "./ImportReceipt";
+import type { ImportHandler, ImportQueue } from "../../app/useImportQueue";
+import { AlertTriangle, ArrowUpRight, BookMarked, FilePlus2, Pencil, Sparkles, Trash2, Waypoints } from "lucide-react";
 import { Pianpian } from "../../brand/Pianpian";
 import { useState } from "react";
 import { DEFAULT_GROUP_NAME, type LibraryGroup, type PaperMetadataPatch, type PaperRecord } from "../../domain/library";
@@ -27,7 +30,9 @@ interface LibraryViewProps {
   onFilterChange: (filter: string) => void;
   onQueryChange: (query: string) => void;
   onSelect: (paperId: string) => void;
-  onImport: (file: File) => Promise<void>;
+  onImport: ImportHandler;
+  importQueue?: ImportQueue;
+  allPapers?: PaperRecord[];
   onOpenReader: () => void;
   onStartMineru: (paperId: string) => void;
   onToggleFavorite: (paperId: string) => void;
@@ -54,6 +59,8 @@ export function LibraryView({
   onQueryChange,
   onSelect,
   onImport,
+  importQueue,
+  allPapers,
   onOpenReader,
   onStartMineru,
   onToggleFavorite,
@@ -112,6 +119,8 @@ export function LibraryView({
   const selectedReady = selectedPaper
     ? canOpenPaper(selectedPaper, pipelineStates[selectedPaper.id])
     : false;
+  const hasLooseBlocks = selectedReady && selectedPaper?.sourceFormat !== "pdf"
+    && selectedPaper?.blockData?.some(block => !hasPageBounds(block));
   const selectedActive = selectedPaper
     ? getLibraryPreparation(selectedPaper, pipelineStates[selectedPaper.id], mineruConfigured).active
     : false;
@@ -129,6 +138,8 @@ export function LibraryView({
           onDismissError={onDismissError}
           onQueryChange={onQueryChange}
           onImport={onImport}
+          receipt={importQueue && <ImportReceipt queue={importQueue} papers={allPapers ?? papers} states={pipelineStates}
+            configured={mineruConfigured} onSelect={onSelect} onParse={onStartMineru} onConfigure={onOpenSettings} />}
           onSelect={onSelect}
           onToggleFavorite={onToggleFavorite}
           onStartMineru={onStartMineru}
@@ -175,21 +186,7 @@ export function LibraryView({
                     <ArrowUpRight size={17} />
                     {selectedPaper.recordType === "reference" ? "全文待导入" : selectedReady ? "打开阅读" : "等待解析完成"}
                   </button>
-                  <label className="secondary-button">
-                    <FolderOpen size={17} />
-                    导入 PDF
-                    <input
-                      accept="application/pdf,.pdf,.pptx,.ppt"
-                      hidden
-                      disabled={importing}
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        if (file) onImport(file);
-                        event.currentTarget.value = "";
-                      }}
-                      type="file"
-                    />
-                  </label>
+                  <ImportButton onImport={onImport} />
                   <button className="secondary-button" aria-label="编辑文献" onClick={() => setEditing(true)} type="button">
                     <Pencil size={16} />
                     编辑信息
@@ -201,7 +198,7 @@ export function LibraryView({
                 </div>
                 <div className="detail-note">
                   <Sparkles size={16} />
-                  <span>{selectedPaper.recordType === "reference" ? "文献条目保存在本机，当前未下载或上传全文。" : selectedReady ? "AI 分析按需生成，结果会按内容签名缓存在本地。" : "导入后自动上传到 MinerU 解析，会使用你的账号额度；原始 PDF 保存在本机。"}</span>
+                  <span>{selectedPaper.recordType === "reference" ? "文献条目保存在本机，当前未下载或上传全文。" : hasLooseBlocks ? "有内容缺少坐标，可在对应幻灯片下方查看未定位内容。" : selectedReady ? "AI 分析按需生成，结果会按内容签名缓存在本地。" : "原件保存在本机。配置 MinerU 后会自动上传解析，消耗账号额度。"}</span>
                 </div>
               </div>
             </>
@@ -209,22 +206,9 @@ export function LibraryView({
             <div className="detail-empty">
               <Pianpian variant="reading" />
               <h2>{papers.length ? "今天，我们一起读哪篇？" : "每篇论文，都有个伴。"}</h2>
-              <p>{papers.length ? "从左侧选择一篇文献，篇篇陪你读。" : "导入第一篇 PDF，让篇篇陪你读明白。"}</p>
+              <p>{papers.length ? "从左侧选择一篇文献，篇篇陪你读。" : "支持多选 PDF、PPTX 和 PPT，也可以拖入左侧列表。"}</p>
               {!papers.length ? (
-                <label className="secondary-button">
-                  <FolderOpen size={17} />
-                  导入第一篇 PDF
-                  <input
-                    accept="application/pdf,.pdf,.pptx,.ppt"
-                    hidden
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (file) onImport(file);
-                      event.currentTarget.value = "";
-                    }}
-                    type="file"
-                  />
-                </label>
+                <ImportButton onImport={onImport} />
               ) : null}
             </div>
           )}

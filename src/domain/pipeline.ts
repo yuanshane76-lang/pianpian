@@ -64,15 +64,21 @@ export function getPaperPipelineState(
   };
 }
 
+/** The same contract applies to a fresh result, a retry and a restored snapshot.
+ * A slide-exported PDF still needs coordinates on the original PDF surface. */
+export function hasReadableLayout(paper: Pick<PaperRecord, "sourceFormat">, blocks?: DocumentBlock[]): boolean {
+  return paper.sourceFormat === "pptx" || paper.sourceFormat === "ppt"
+    ? Boolean(blocks?.length) : hasCompletePageBounds(blocks);
+}
+
 export function canOpenPaper(paper: PaperRecord, state?: PaperPipelineState): boolean {
   // Only a published main-process result can establish the ready pipeline.
   // Cached renderer records (including legacy records) cannot prove completion.
   // pptx/ppt 由坐标画布渲染（无本地 PDF 叠加面），不要求坐标完整；
   // PPT 另存为的 PDF 仍是原生 PDF 阅读面，坐标要求不变。
-  const office = Boolean(paper.sourceFormat && paper.sourceFormat !== "pdf");
   return Boolean(paper.originalId && paper.parseStatus === "ready"
     && state?.paperId === paper.id && state.source === "mineru" && state.stage === "ready"
-    && (office ? Boolean(paper.blockData?.length) : hasCompletePageBounds(paper.blockData)));
+    && hasReadableLayout(paper, paper.blockData));
 }
 
 export function getLibraryPreparation(paper: PaperRecord, state: PaperPipelineState | undefined, configured: boolean) {
@@ -84,6 +90,7 @@ export function getLibraryPreparation(paper: PaperRecord, state: PaperPipelineSt
     ? Math.round(Math.max(0, Math.min(1, pipeline.mineruProgress!)) * 100) : undefined;
   const detail = !paper.originalId ? "原始 PDF 缺失，请重新导入"
     : !configured && !active ? "请配置 MinerU，配置后自动解析"
+    : pipeline.stage === "mineru-uploading" && (paper.sourceFormat === "pptx" || paper.sourceFormat === "ppt") ? "正在上传演示文稿到 MinerU…"
     : pipeline.stage === "mineru-processing" && pipeline.mineruState === "pending" ? pipeline.mineruMessage || "已上传，等待云端开始解析"
     : pipeline.stage === "mineru-processing" && pipeline.mineruState === "converting" ? "正在整理段落、图表与公式"
     : pipelineStageLabel(pipeline);
