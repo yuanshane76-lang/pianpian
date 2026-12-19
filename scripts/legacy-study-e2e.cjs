@@ -4,6 +4,10 @@
  *
  * node scripts/legacy-study-e2e.cjs seed <old-root> <studies> <new-run> <electron.exe>
  * node scripts/legacy-study-e2e.cjs verify <root> <studies> <new-run> <electron.exe> <seed-run>
+ * For write-interruption testing replace "verify" with "interrupt" on the
+ * upgrade version. Re-open with "verify" plus the interrupted run as a sixth
+ * path. "verify" with the original root and the seed alone is the rollback.
+ * The frozen seed is never opened directly after creation.
  *
  * Run the original legacy renderer first, then use PP_TEST_REPAIRED_PI=1
  * for a second seed only if the bundled tool schema prevents the first turn.
@@ -39,6 +43,39 @@ function studyFiles(studies) {
   const [meta] = read(path.join(studies, "references.json"));
   assert.equal(meta.title, "Sentiment Evidence Register");
   return { ids, studiesById, meta };
+}
+
+// Fault injection is only served to the synthetic upgrade window. Renderer
+// source, the real legacy profile and packaged assets are never written.
+function interruptNotebookWrites(protocol) {
+  const handle = protocol.handle.bind(protocol);
+  const script = `
+    const trial = globalThis.ppTrial = { blocked: 0, saved: 0 };
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (this === localStorage && key === "zhiyan-workbench.notebooks.v1") {
+        trial.blocked++;
+        throw new DOMException("故障注入 · 笔记写入中断", "QuotaExceededError");
+      }
+      const result = save.call(this,key,value);
+      if (this === localStorage && key === "zhiyan-workbench.study.v1") trial.saved++;
+      return result;
+    };
+  `;
+  protocol.handle = (scheme, handler) => {
+    if (scheme !== "zhiyan") return handle(scheme, handler);
+    return handle(scheme, async request => {
+      const url = new URL(request.url);
+      if (url.hostname === "app" && url.pathname === "/trial-write-failure.js") {
+        return new Response(script, {headers:{"content-type":"text/javascript; charset=UTF-8"}});
+      }
+      const original = await handler(request);
+      if (url.pathname !== "/index.html") return original;
+      const html = (await original.text()).replace('<script type="module"',
+        '<script src="./trial-write-failure.js"></script><script type="module"');
+      return new Response(html, {headers:{"content-type":"text/html; charset=UTF-8"}});
+    });
+  };
 }
 
 function installOfflineDesktop() {
@@ -177,6 +214,7 @@ function installOfflineDesktop() {
       }));
     }
   });
+  if (mode === "interrupt") interruptNotebookWrites(require("electron").protocol);
   service("main");
   assert.equal(app.getPath("userData"),profile);
 }
@@ -194,6 +232,28 @@ async function inspect(page) {
 
 // Recreate only the data the workbench consumes. Chromium transient caches
 // and locks do not belong in a rollback archive. Verify every copied byte.
+function manifest(folder, live = false) {
+  const entries={};
+  const walk=part=>{
+    const file=path.join(folder,part);
+    const stat=fs.lstatSync(file);
+    if(stat.isDirectory()) {
+      for(const name of fs.readdirSync(file).sort()) walk(path.join(part,name));
+    } else {
+      assert(stat.isFile());
+      entries[part]=sha(fs.readFileSync(file));
+    }
+  };
+  for(const item of ["documents","research-history"]) walk(item);
+  if (!live) {
+    // Chromium owns an exclusive file lock on its live LevelDB directory.
+    walk("service-settings.enc.json");
+    walk("session/Local Storage");
+    walk("session/Local State");
+  }
+  return entries;
+}
+
 function copyTree(source,target) {
   const stat=fs.lstatSync(source);
   if(stat.isDirectory()) {
@@ -210,15 +270,19 @@ function copyTree(source,target) {
 async function execute() {
   const { _electron } =require("playwright");
   const [mode,...args]=process.argv.slice(2);
-  const [root,studies,run,executablePath,seed]=args.map(s=>path.resolve(s));
-  assert(["seed","verify"].includes(mode));
+  const [root,studies,run,executablePath,seed,resume]=args.map(s=>path.resolve(s));
+  assert(["seed","verify","interrupt"].includes(mode));
   assert(fs.existsSync(path.join(root,"dist","index.html")));
   assert(!fs.existsSync(run),"Run directory must be new.");
   const version=read(path.join(root,"package.json")).version;
+  const html=fs.readFileSync(path.join(root,"dist","index.html"),"utf8");
+  const bundle=html.match(/assets\/index-[\w-]+\.js/)?.[0];
+  assert(bundle,"Renderer bundle not found");
   const {ids,studiesById,meta}=studyFiles(studies);
   const profile=path.join(run,"profile");
   const start=Date.now();
-  const report={type:trialTag,mode,version,checks:[],actions:[],errors:[],manualMinutes:null,
+  const report={type:trialTag,mode,version,bundle,bundleSha256:sha(fs.readFileSync(path.join(root,"dist",bundle))),
+    checks:[],actions:[],errors:[],manualMinutes:null,
     repairedPiAdapter:process.env.PP_TEST_REPAIRED_PI === "1",
     scope:"Isolated desktop from built source. Local synthetic MinerU replies, Pi SSE, model and literature endpoints. No human task timing."};
   const reportFile=path.join(run,"run.json");
@@ -229,8 +293,18 @@ async function execute() {
   } else {
     const prior=read(path.join(seed,"run.json"));
     assert.equal(prior.type,trialTag);assert(prior.ok);
-    for (const part of ["documents","research-history","service-settings.enc.json","session/Local Storage"])
-      copyTree(path.join(seed,"profile",part),path.join(profile,part));
+    const source=resume || seed;
+    const input=read(path.join(source,"run.json"));
+    assert.equal(input.type,trialTag);
+    assert(input.ok);
+    const baseline=manifest(path.join(seed,"profile"));
+    save(path.join(run,"frozen-seed-sha256.json"),baseline);
+    report.seed=path.basename(seed);
+    report.input=path.basename(source);
+    for (const part of ["documents","research-history","service-settings.enc.json","session/Local Storage","session/Local State"])
+      copyTree(path.join(source,"profile",part),path.join(profile,part));
+    assert.deepEqual(manifest(profile),manifest(path.join(source,"profile")));
+    report.beforeOpenFiles=Object.keys(manifest(profile)).length;
   }
   const env={...process.env,PP_STUDY_TEST:JSON.stringify({root,studies,run,profile,mode})};
   let electron,page;
@@ -335,6 +409,44 @@ async function execute() {
       await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)||"[]").filter(p=>p.parseStatus==="ready").length===4,papersKey);
       await page.waitForTimeout(800);
     }
+    assert.equal(await page.locator(".settings-overlay").count(),0,"Saved synthetic service settings did not reopen.");
+    const hasNotebook = await button("研究笔记").count()===1;
+    const newNote="A、D 的样本外符号相反，先核查同一预测窗口。";
+    if (mode==="interrupt") assert(hasNotebook,"Missing notebook entry in renderer");
+    if(mode!=="seed" && hasNotebook) {
+      await click("研究笔记");
+      const dialog=page.getByRole("dialog",{name:"研究笔记"});
+      await dialog.waitFor();
+      const count=await dialog.locator(".pp-note-item").count();
+      const firstWrite = !count;
+      report.hadNote = !firstWrite;
+      const unsavedText="写入中断时不可覆盖此前保存的备注。";
+      const expectedText=mode==="interrupt" && !firstWrite ? unsavedText : newNote;
+      if (!firstWrite) {
+        assert.equal(count,1);
+        assert((await dialog.locator(".pp-note-item").innerText()).includes(newNote));
+        mark("Reopened notebook found exactly one previously saved note.");
+      }
+      if(firstWrite || mode==="interrupt") {
+        await click(firstWrite ? "写备注" : "编辑第 1 段");
+        await dialog.getByLabel("第 1 段正文").fill(expectedText);
+        report.actions.push("填写个人备注");
+        await click("完成编辑");
+        if(mode==="interrupt") {
+          assert.match(await dialog.locator(".pp-note-warning").innerText(),/未能保存/);
+          await capture("interrupted");
+          mark("Notebook save error is visible, no failed edit acknowledged as durable.");
+        } else {
+          await page.waitForFunction(text=>localStorage.getItem("zhiyan-workbench.notebooks.v1")?.includes(text),newNote);
+          mark("Personal note submitted through notebook UI.");
+        }
+      }
+      assert((await dialog.locator(".pp-note-item").innerText()).includes(expectedText));
+      if(mode!=="interrupt") {
+        await capture("personal-note");
+        await click("关闭研究笔记");
+      }
+    }
     const snapshot=await inspect(page);
     save(path.join(run,"snapshot.json"),snapshot);
     assert.equal(snapshot.papers.length,5);
@@ -346,7 +458,54 @@ async function execute() {
       const prior=read(path.join(seed,"snapshot.json"));
       const clean=JSON.parse(JSON.stringify(snapshot));
       for(const key of ["papers","words","history"]) assert.deepEqual(clean[key],prior[key],key);
-      if(version===read(path.join(seed,"run.json")).version) assert.deepEqual(clean.wiki,prior.wiki);
+      const inputVersion=read(path.join(seed,"run.json")).version;
+      if(version===inputVersion) assert.deepEqual(clean.wiki,prior.wiki);
+      // Newer versions may label ambiguous legacy merges as pending review.
+      // Check the actual anchored statements rather than a page count only.
+      const wikiEvidence = pages => pages.flatMap(page =>
+        Object.values(page.occurrences).flatMap(source =>
+          source.citations.map(c=>JSON.stringify([source.paperId,c.blockId,c.pageNumber,c.quote,source.statements]))
+        )).sort();
+      const evidence=wikiEvidence(prior.wiki);
+      assert(evidence.length > 0);
+      assert.deepEqual(wikiEvidence(clean.wiki),evidence);
+      report.wikiReferences=evidence.length;
+      const oldFiles=read(path.join(run,"frozen-seed-sha256.json"));
+      const nowFiles=manifest(profile,true);
+      for(const [file,digest] of Object.entries(oldFiles)) {
+        if(file.startsWith("documents") || file.startsWith("research-history")) assert.equal(nowFiles[file],digest,file);
+      }
+      const data=await page.evaluate(()=>({
+        trial:globalThis.ppTrial,
+        study:localStorage.getItem("zhiyan-workbench.study.v1"),
+        notebooks:localStorage.getItem("zhiyan-workbench.notebooks.v1"),
+      }));
+      const keys={study:data.study?sha(data.study):null,notebooks:data.notebooks?sha(data.notebooks):null};
+      report.newData=keys;
+      if(version===inputVersion) assert.deepEqual(keys,{study:null,notebooks:null});
+      if(mode==="interrupt") {
+        report.fault=data.trial;
+        assert(data.trial.saved>0 && data.trial.blocked>0,"Did not reach the notebook write interruption.");
+        assert(keys.study);
+        if(report.hadNote) {
+          assert.deepEqual(keys,read(path.join(resume,"run.json")).newData);
+          mark("A failed edit preserved the prior notebook and study store byte-for-byte.");
+        } else {
+          assert.equal(keys.notebooks,null);
+          mark("Synthetic notebook write rejected while the other new store committed.");
+        }
+      } else if(version!==inputVersion) {
+        assert(keys.study,"Missing study store");
+        if(!hasNotebook) assert.equal(keys.notebooks,null);
+        else assert(keys.notebooks,"Missing notebook store");
+        if(resume && read(path.join(resume,"run.json")).newData?.study) {
+          const previous=read(path.join(resume,"run.json")).newData;
+          assert.equal(keys.study,previous.study);
+          if(previous.notebooks) assert.equal(keys.notebooks,previous.notebooks);
+        }
+        mark(keys.notebooks ? "Both new stores initialized, previous committed state unchanged." :
+          "0.7 study store initialized without creating a notebook.");
+      }
       assert.equal(sha(fs.readFileSync(path.join(seed,"legacy-note.md"))),read(path.join(seed,"run.json")).markdownDigest);
       await capture("restored");
       mark("Library, position, wordbook, chat and saved Markdown verified against the frozen seed.");
@@ -355,6 +514,11 @@ async function execute() {
     report.stats=await electron.evaluate(()=>globalThis.studyStats);
     assert.deepEqual(report.stats.rejected,[]);
     assert.equal(report.stats.imports.length,mode==="seed"?4:0);
+    if(seed) {
+      assert.deepEqual([report.stats.direct,report.stats.publicSearch,report.stats.localModel],[[],[],[]]);
+      assert.deepEqual(manifest(path.join(seed,"profile")),read(path.join(run,"frozen-seed-sha256.json")));
+      mark("Frozen profile unchanged. Original PDF, parse, task and full conversation files match.");
+    }
     report.ok=true;
   } catch(e) {
     report.error=e.stack;
