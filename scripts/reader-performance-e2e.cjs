@@ -1,16 +1,17 @@
-// Explicit local acceptance: real papers stay in an isolated profile; reports contain no credentials.
+// Default cold starts use generated PDFs only. --live-ai explicitly opts in to
+// copying real documents/settings and making model and literature requests.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 
 if (process.versions.electron) {
-  const { app, safeStorage } = require("electron");
+  const { app } = require("electron");
   app.setName("纸研工作台");
   app.setPath("userData", process.env.ZHIYAN_PERFORMANCE_PROFILE);
   app.setPath("sessionData", path.join(app.getPath("userData"), "session"));
   Object.defineProperty(app, "isPackaged", { value: true });
-  const state = globalThis.readerAcceptance = { reads: [], mainGaps: [], unresponsive: 0, pi: [], ai: [], events: [] };
+  const state = globalThis.readerAcceptance = { reads: [], mainGaps: [], unresponsive: 0, pi: [], ai: [], events: [], blockedFetches: 0 };
   let previous = performance.now();
   const timer = setInterval(() => {
     const now = performance.now();
@@ -18,15 +19,8 @@ if (process.versions.electron) {
     previous = now;
   }, 25);
   app.once("before-quit", () => clearInterval(timer));
+  require("./quiet-window.cjs").quietDesktop();
   app.on("browser-window-created", (_, window) => window.on("unresponsive", () => state.unresponsive++));
-  app.whenReady().then(() => {
-    if (process.env.ZHIYAN_PERFORMANCE_LIVE === "1") return;
-    require("../electron/secret-store.cjs").createEncryptedSecretStore({
-      filePath: path.join(app.getPath("userData"), "service-settings.enc.json"), safeStorage,
-    }).write(require("../electron/settings.cjs").normalize({
-      aiProvider: "deepseek", deepseek: { apiKey: "synthetic-test-placeholder" },
-    }));
-  });
   const store = require("../electron/document-store.cjs");
   const createStore = store.createDocumentStore;
   store.createDocumentStore = (options) => {
@@ -59,7 +53,10 @@ if (process.versions.electron) {
     options.emit(event);
   } });
   if (process.env.ZHIYAN_PERFORMANCE_LIVE !== "1") {
-    globalThis.fetch = async () => { throw new Error("性能验收禁止外部服务请求"); };
+    globalThis.fetch = async () => {
+      state.blockedFetches++;
+      throw new Error("性能验收禁止外部服务请求");
+    };
   }
   require("../electron/main.cjs");
 } else {
@@ -68,22 +65,30 @@ if (process.versions.electron) {
   const live = process.argv.includes("--live-ai");
   const reparse = process.argv.includes("--reparse");
   assert(!reparse || live, "重新解析必须显式启用 --live-ai");
-  const source = path.join(process.env.APPDATA, "纸研工作台");
+  const { readerFixtures, installFixtures } = require("./fixtures/reader-performance.cjs");
   const output = path.join(root, "out", live ? "reader-live-acceptance" : "reader-performance-acceptance");
   fs.mkdirSync(output, { recursive: true });
-  const papers = fs.readdirSync(path.join(source, "documents")).filter((id) => /^[a-f0-9]{64}$/.test(id)).flatMap((id) => {
-    const directory = path.join(source, "documents", id), parsePath = path.join(directory, "parse.json");
-    if (!fs.existsSync(parsePath)) return [];
-    const parse = JSON.parse(fs.readFileSync(parsePath, "utf8"));
-    if (!/DEER|FINDEEPRESEARCH/.test(parse.title)) return [];
-    return [{ id, originalId: id, title: parse.title, authors: [], year: null,
+  function paperRecord({ id, parse }) {
+    return { id, originalId: id, title: parse.title, authors: [], year: null,
       sourcePath: `local://${id}`, importedAt: new Date().toISOString(), tags: [], favorite: false,
       blocks: parse.blocks.length, blockData: parse.blocks, pageCount: parse.pageCount,
-      parseStatus: "ready", parseVersion: 2, readingPosition: { mode: "pdf", page: 1 } }];
-  }).sort((a, b) => b.pageCount - a.pageCount);
-  assert(papers.length >= 2 && papers[0].pageCount >= 40, "需要本机已解析的真实长论文（至少40页）和另一篇论文");
-  console.log(`准备隔离真实论文：${papers.map((paper) => paper.pageCount).join(" / ")} 页`);
-  const report = { passed: false, profile: live ? "isolated real papers, real configured model and public Crossref" : "isolated real papers; no remote services",
+      parseStatus: "ready", parseVersion: 2, readingPosition: { mode: "pdf", page: 1 } };
+  }
+  function livePapers(source) {
+    return fs.readdirSync(path.join(source, "documents")).filter((id) => /^[a-f0-9]{64}$/.test(id)).flatMap((id) => {
+      const parsePath = path.join(source, "documents", id, "parse.json");
+      if (!fs.existsSync(parsePath)) return [];
+      const parse = JSON.parse(fs.readFileSync(parsePath, "utf8"));
+      return /DEER|FINDEEPRESEARCH/.test(parse.title) ? [paperRecord({ id, parse })] : [];
+    });
+  }
+  const source = live ? path.join(process.env.APPDATA, "纸研工作台") : null;
+  const fixtures = live ? [] : readerFixtures();
+  const papers = (live ? livePapers(source) : fixtures.map(paperRecord)).sort((a, b) => b.pageCount - a.pageCount);
+  const paperType = live ? "真实论文" : "合成论文";
+  assert(papers.length >= 2 && papers[0].pageCount >= 40, `需要至少 40 页的${paperType}和另一篇论文`);
+  console.log(`准备隔离${paperType}：${papers.map((paper) => paper.pageCount).join(" / ")} 页`);
+  const report = { passed: false, profile: live ? "isolated real papers, real configured model and public Crossref" : "isolated generated PDFs and synthetic parses; no remote services",
     checks: [], cases: [], errors: [] };
   function copyDirectory(sourceDirectory, targetDirectory) {
     fs.mkdirSync(targetDirectory, { recursive: true });
@@ -99,19 +104,22 @@ if (process.versions.electron) {
     console.log(`开始第 ${index + 1} 个冷启动验收：${paper.pageCount} 页`);
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "zhiyan-reader-acceptance-"));
     fs.mkdirSync(path.join(profile, "session"));
-    for (const entry of papers) {
-      copyDirectory(path.join(source, "documents", entry.id), path.join(profile, "documents", entry.id));
-    }
     if (live) {
+      for (const entry of papers) {
+        copyDirectory(path.join(source, "documents", entry.id), path.join(profile, "documents", entry.id));
+      }
       fs.copyFileSync(path.join(source, "service-settings.enc.json"), path.join(profile, "service-settings.enc.json"));
       if (fs.existsSync(path.join(source, "Local State"))) {
         fs.copyFileSync(path.join(source, "Local State"), path.join(profile, "Local State"));
         fs.copyFileSync(path.join(source, "Local State"), path.join(profile, "session", "Local State"));
       }
+    } else {
+      await installFixtures(profile, fixtures);
     }
     console.log("隔离论文目录已就绪，启动 Electron");
     const electron = await _electron.launch({
-      executablePath: require("electron"), args: [__filename, "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"],
+      executablePath: require("electron"), args: [__filename, "--user-data-dir=" + profile, "--disable-background-networking",
+        "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"],
       cwd: root, env: { ...process.env, ZHIYAN_PERFORMANCE_PROFILE: profile, ZHIYAN_PERFORMANCE_LIVE: live ? "1" : "0" },
     });
     const page = await electron.firstWindow();
@@ -119,7 +127,7 @@ if (process.versions.electron) {
     page.on("pageerror", (error) => report.errors.push(error.message));
     async function capture(name) {
       const image = await electron.evaluate(async ({ BrowserWindow }) =>
-        (await BrowserWindow.getAllWindows()[0].webContents.capturePage()).toPNG().toString("base64"));
+        (await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined, { stayHidden: true })).toPNG().toString("base64"));
       fs.writeFileSync(path.join(output, name), Buffer.from(image, "base64"));
     }
     async function waitIdle() {
@@ -152,6 +160,7 @@ if (process.versions.electron) {
       }
       await page.evaluate((items) => localStorage.setItem("zhiyan-workbench.papers.v1", JSON.stringify(items)), papers);
       await page.reload();
+      if (!live) await page.getByRole("button", { name: "先整理本地文献", exact: true }).click();
       await page.locator(".paper-row").filter({ hasText: paper.title }).click();
       await electron.evaluate(() => { globalThis.readerAcceptance.mainGaps = []; globalThis.readerAcceptance.reads = []; });
       await page.evaluate(() => { window.readerAcceptance.gaps = []; window.readerAcceptance.longTasks = []; });
@@ -171,6 +180,13 @@ if (process.versions.electron) {
       await pageInput.fill(String(paper.pageCount - 2));
       await pageInput.press("Enter");
       await page.waitForSelector(`.pdf-page-stage[data-rendered="true"][data-page-number="${paper.pageCount - 2}"]`);
+      if (!live) {
+        const tail = page.locator(`.pdf-page-stage[data-page-number="${paper.pageCount - 2}"]`);
+        const block = paper.blockData.find(item => item.pageNumber === paper.pageCount - 2 && item.text.length > 120);
+        assert(block, "合成 PDF 尾部必须有正文段落");
+        await tail.locator(".pdf-text-layer").filter({ hasText: block.text.slice(0, 32) }).waitFor();
+        await tail.locator(`.pdf-block-hit-area[data-block-id="${block.id}"]`).first().waitFor();
+      }
       await page.getByRole("button", { name: "放大 PDF", exact: true }).click();
       await page.getByRole("button", { name: "缩小 PDF", exact: true }).click();
       await page.getByRole("button", { name: "适应宽度", exact: true }).click();
@@ -178,7 +194,7 @@ if (process.versions.electron) {
       await capture(`${index}-tail-${paper.pageCount}-pages.png`);
       report.cases.push({ title: paper.title, pages: paper.pageCount, firstPaintMs,
         mainMaxGapMs: Math.max(0, ...before.mainGaps), nativeUnresponsive: before.unresponsive, pdfReads: before.reads.length });
-      report.checks.push(`${paper.pageCount}页真实论文冷启动、尾页跳转、缩放、可见画布数量通过`);
+      report.checks.push(`${paper.pageCount}页${paperType}冷启动、尾页跳转、缩放、可见画布数量通过`);
       console.log(JSON.stringify(report.cases.at(-1)));
 
       if (live && index === 0) {
@@ -277,7 +293,14 @@ if (process.versions.electron) {
         }
       }
       const final = await electron.evaluate(() => globalThis.readerAcceptance);
+      if (!live) {
+        assert.equal(final.blockedFetches, 0, "离线性能验收不应尝试访问外部服务");
+        assert.equal(final.ai.length, 0, "离线阅读不应触发模型调用");
+      }
       assert.equal(final.unresponsive, 0);
+      if (!live) Object.assign(report.cases.at(-1), {
+        blockedFetches: final.blockedFetches, modelCalls: final.ai.length, parsedBlocks: paper.blocks,
+      });
       assert(Math.max(0, ...final.mainGaps) < 1000, "全过程主进程出现1秒以上停顿");
     } catch (error) {
       report.failure = error.message;
