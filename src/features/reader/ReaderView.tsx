@@ -1,3 +1,4 @@
+import { evidenceFrom } from "../../domain/evidence";
 import { StudyContext } from "../study/StudyContext";
 import { Columns2, NotebookPen } from "lucide-react";
 import { useContext } from "react";
@@ -356,6 +357,11 @@ export function ReaderView(props: ReaderViewProps) {
         <div className="reader-title"><strong>{paper.title}</strong></div>
         <div className="reader-toolbar">
           {study && <button className="study-return" type="button" onClick={()=>study.compare(study.backToStudy?undefined:{include:paper.id})}><Columns2 size={15}/>{study.backToStudy?"返回对比":"加入对比"}</button>}
+          {study?.add && selectedBlock && <button type="button" className="study-return" onClick={()=>{
+            const text=props.selectionText?.trim()||selectedBlock.text;
+            const ref=evidenceFrom(paper,selectedBlock.id,text);
+            study.add?.([{kind:"source",text,refs:[ref]}]);
+          }}>摘入笔记</button>}
           {study?.notes && <button className="icon-button" aria-label="研究笔记" title="研究笔记" onClick={study.notes}><NotebookPen size={16}/></button>}
           <button type="button" className="wordbook-button" aria-label="打开单词表" title="单词表" onClick={props.onOpenWordbook}><BookMarked size={17} /><span>单词表</span><small>{props.wordbookCount ?? 0}</small></button>
           <button className="icon-button" aria-label={leftOpen ? "收起目录" : "展开目录"} onClick={toggleOutline}><PanelLeftClose size={17} /></button>

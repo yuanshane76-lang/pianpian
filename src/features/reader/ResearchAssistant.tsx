@@ -1,3 +1,4 @@
+import { chatEvidence } from "../../domain/chatEvidence";
 import { StudyContext } from "../study/StudyContext";
 import { Columns2, NotebookPen } from "lucide-react";
 import { useContext } from "react";
@@ -82,6 +83,7 @@ function ToolCard({ tool, approvalPaper, onApprove, onReject, approving, onSaveD
   approving?: boolean;
   onSaveDocument?: (document: ResearchDocument) => void;
 }) {
+  const workspace = useContext(StudyContext);
   const [expanded, setExpanded] = useState(false);
   const output = isRecord(tool.output) ? tool.output : undefined;
   const papers = Array.isArray(output?.papers) ? output.papers : [];
@@ -150,7 +152,7 @@ function ToolCard({ tool, approvalPaper, onApprove, onReject, approving, onSaveD
       {document ? (
         <div className="research-document-card">
           <div><FileText size={15} /><strong>{document.title}</strong></div>
-          <button type="button" className="secondary-button compact" aria-label="保存 Markdown 文档" onClick={() => onSaveDocument?.(document)}>保存草稿</button>
+          <button type="button" className="secondary-button compact" aria-label={workspace?.add?"预览研究笔记":"保存 Markdown 文档"} onClick={() => onSaveDocument?.(document)}>{workspace?.add?"预览研究笔记":"保存草稿"}</button>
         </div>
       ) : null}
       {expanded ? <div className="research-tool-details">
@@ -534,6 +536,10 @@ export function ResearchAssistant({ paper, library, scope = "paper", onAddPaper,
   }
 
   const hasConversation = timeline.length > 0;
+  function collectNote(text:string, citations:unknown, draftTitle?:string) {
+    const item=chatEvidence(text,citations,scope==="paper"?[paper]:library,scope==="paper"?paper.id:undefined);
+    study?.add?.([item],draftTitle?{draftTitle}:undefined);
+  }
   function verifiedReferences(candidates: unknown) {
     if (scope === "paper") return currentPaperCitations(paper, candidates);
     if (!Array.isArray(candidates)) return [];
@@ -593,7 +599,10 @@ export function ResearchAssistant({ paper, library, scope = "paper", onAddPaper,
             return <ToolCard key={`tool-${item.tool.id}`} tool={item.tool} approvalPaper={approval?.paper}
               approving={confirmingApprovals[item.tool.id]}
               onApprove={() => void approve(item.tool.id, true)} onReject={() => void approve(item.tool.id, false)}
-              onSaveDocument={(draft) => void saveDocument(draft)} />;
+              onSaveDocument={draft => {
+                if(study?.add) collectNote(draft.markdown,isRecord(item.tool.output)?item.tool.output.citations:[],draft.title);
+                else void saveDocument(draft);
+              }} />;
           }
           const content = streaming[item.message.id] ?? item.message.content;
           const references = item.message.role === "assistant" ? verifiedReferences(item.message.citations) : [];
@@ -602,6 +611,8 @@ export function ResearchAssistant({ paper, library, scope = "paper", onAddPaper,
             <div className="research-message-content">{content ? <MarkdownContent text={content}
               citations={item.message.role === "assistant" ? streaming[item.message.id] !== undefined ? readSources : references : []}
               onCitation={jumpToReference} /> : <span className="research-placeholder">正在组织回答…</span>}</div>
+            {study?.add && item.message.role==="assistant" && streaming[item.message.id]===undefined && content &&
+              <button type="button" className="text-button" onClick={()=>collectNote(content,item.message.citations)}><NotebookPen size={13}/>加入笔记</button>}
           </article>;
         })}
         {error ? <div className="research-agent-error" role="alert"><span>{error}</span>{lastQuestion.current ? <button type="button" disabled={busy} onClick={() => void submit(lastQuestion.current)}><RotateCcw size={14} />重试问题</button> : null}</div> : null}

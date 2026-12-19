@@ -1,3 +1,4 @@
+import { useNotebook } from "../features/notebook/Notebook";
 import { StudyContext, type StudyLaunch } from "../features/study/StudyContext";
 import { StudyDesk } from "../features/study/StudyDesk";
 import { useDesk } from "../features/study/useDesk";
@@ -115,6 +116,7 @@ export default function App() {
   const [groups, setGroups] = useState<LibraryGroup[]>(() => loadGroups());
   const [view, setView] = useState<AppView>("library");
   const study = useDesk();
+  const notebook = useNotebook();
   const [selectedPaperId, setSelectedPaperId] = useState<string | null>(papers[0]?.id ?? null);
   // 阅读器多标签：打开顺序即标签顺序，选中项即 selectedPaperId。
   const [readerTabs, setReaderTabs] = useState<string[]>([]);
@@ -936,10 +938,13 @@ export default function App() {
     setFilter((current) => current === `group:${groupId}` ? `group:${DEFAULT_GROUP_ID}` : current);
   }
 
-  async function handleDeletePaper(paperId: string): Promise<void> {
+  async function handleDeletePaper(paperId: string, keepExcerpts = true): Promise<void> {
     const paper = papersRef.current.find((item) => item.id === paperId);
     if (!paper) return;
     invalidateAnalysisRequests();
+    if (notebook.hasSource(paperId) && !notebook.removeSource(paperId,keepExcerpts)) {
+      throw Error("无法保存笔记中的引用变更，文献尚未删除。请检查本机存储空间。");
+    }
     if (paper.originalId) await deleteOriginalPdf(paper.originalId);
     queuedImports.current.delete(paperId);
     importQueue.forgetPaper(paperId);
@@ -1733,11 +1738,12 @@ export default function App() {
     }
     return result.paperId;
   }
-  const studyActions = {compare, backToStudy:study.returning};
-  if (view==="study") return <>{storageWarning}{settingsDialog}{wordbookDialog}{updateCenter}
+  const studyActions = {compare, backToStudy:study.returning, notes:notebook.show, add:notebook.add};
+  const notePanel = notebook.panel({papers,onJump:openEvidence});
+  if (view==="study") return <>{storageWarning}{settingsDialog}{wordbookDialog}{updateCenter}{notePanel}
     {actionError && <div role="alert" className="storage-warning">{actionError}
       <button onClick={()=>setActionError(null)}>关闭</button></div>}
-    <StudyDesk papers={papers} state={study.desk} change={study.change} storageError={study.storageError}
+    <StudyDesk onNote={notebook.add} onNotes={notebook.show} papers={papers} state={study.desk} change={study.change} storageError={study.storageError}
       identity={serviceIdentity} model={serviceSettings[serviceSettings.aiProvider].model}
       available={availability.available} onSettings={()=>setSettingsOpen(true)}
       onRegister={record=>{
@@ -1753,14 +1759,14 @@ export default function App() {
   </>;
   if (view === "research") {
     const parsedCount = papers.filter((item) => canOpenPaper(item, pipelineStates[item.id])).length;
-    return <>{storageWarning}{settingsDialog}{wordbookDialog}{updateCenter}<StudyContext.Provider value={studyActions}><main className="research-workspace">
+    return <>{storageWarning}{settingsDialog}{wordbookDialog}{updateCenter}{notePanel}<StudyContext.Provider value={studyActions}><main className="research-workspace">
       <header className="research-workspace-header"><button type="button" className="back-button" onClick={() => setView("library")}><ArrowLeft size={17} />返回文献库</button><div><Pianpian /><strong>和篇篇聊聊</strong></div><button type="button" className="icon-button" aria-label="服务配置" onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button></header>
       <div className="research-workspace-body"><aside className="research-workspace-context"><Pianpian variant="reading" /><span className="eyebrow">你的论文阅读伙伴</span><h1>每篇论文，<br />都有个伴。</h1><p>把问题告诉篇篇，一起翻翻文献库、对照原文，再把收获整理成笔记。不受首页选中论文影响。</p><div className="research-context-stat"><strong>{papers.length}</strong><span>本地文献</span><strong>{parsedCount}</strong><span>已就绪论文</span></div><div className="research-workspace-tip"><strong>证据范围</strong><p>已解析论文可读取正文与定位引用。<br />未解析条目仅提供元数据，不作为全文证据。<br />全库与单篇对话分别保存。</p></div></aside><div className="research-workspace-chat"><ResearchAssistant scope="library" paper={WORKSPACE_CONTEXT} library={papers} onAddPaper={handleAddLiterature} available={availability.available} configurationRevision={serviceSettings.revision} onOpenSettings={() => setSettingsOpen(true)} onJump={() => {}} onJumpPaper={(paperId, blockId) => { const target = papers.find((item) => item.id === paperId); if (!target || !canOpenPaper(target, pipelineStates[paperId])) return; openReaderPaper(paperId, blockId); }} /></div></div>
     </main></StudyContext.Provider></>;
   }
 
   if (view === "wiki") {
-    return <>{storageWarning}{settingsDialog}{wordbookDialog}{updateCenter}
+    return <>{storageWarning}{settingsDialog}{wordbookDialog}{updateCenter}{notePanel}
       <LibraryWikiView
         pages={libraryWiki.pages}
         progress={wikiKnowledgeProgress}
@@ -1802,7 +1808,7 @@ export default function App() {
         {storageWarning}
         {settingsDialog}
         {wordbookDialog}
-        {updateCenter}
+        {updateCenter}{notePanel}
         <StudyContext.Provider value={studyActions}><ReaderView
           key={selectedPaper.id}
           readerTabs={readerTabs.map((id) => {
@@ -1903,7 +1909,7 @@ export default function App() {
       {storageWarning}
       {settingsDialog}
       {wordbookDialog}
-      {updateCenter}
+      {updateCenter}{notePanel}
       <StudyContext.Provider value={studyActions}><LibraryView
         onOpenResearch={() => setView("research")}
         onOpenWiki={() => setView("wiki")} wikiPageCount={libraryWiki.pages.length}
@@ -1929,7 +1935,7 @@ export default function App() {
         onUpdateMetadata={handleUpdateMetadata}
         onCreateGroup={handleCreateGroup}
         onDeleteGroup={handleDeleteGroup}
-        onDelete={handleDeletePaper}
+        onDelete={handleDeletePaper} hasNotebookSource={notebook.hasSource}
         onOpenSettings={() => setSettingsOpen(true)}
         pipelineStates={pipelineStates}
         mineruConfigured={serviceSettings.mineru.configured}

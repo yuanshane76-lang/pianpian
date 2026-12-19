@@ -116,10 +116,13 @@ function createResearchAgentRuntime({ emit, fetchImpl = globalThis.fetch, piSess
       if (toolGeneration !== generation || toolContextRevision !== contextRevision || signal?.aborted || aborted) throw new Error("请求已停止");
       const output = result?.structuredContent ?? result?.content?.map((item) => item.text).join("") ?? result;
       if (name === "read_current_paper" && (context.scope === "library" || output?.paper?.id === toolPaperId) && toolContextRevision === contextRevision) {
+        const revision = context.scope === "library"
+          ? context.library.find(p => p.id === output.paper.id)?.evidenceVersion : context.paper.evidenceVersion;
         for (const block of output.paper.blocks) {
           const referenceId = context.scope === "library" ? `${output.paper.id}::${block.id}` : block.id;
           if (context.scope === "library") block.referenceId = referenceId;
           citationEvidence.set(referenceId, {
+            ...(revision ? { revision, quote: String(block.text ?? "").slice(0, 420) } : {}),
             paperId: output.paper.id, blockId: block.id, ...(context.scope === "library" ? { referenceId } : {}), pageNumber: block.pageNumber,
             label: `第 ${block.pageNumber} 页`,
           });
@@ -138,7 +141,8 @@ function createResearchAgentRuntime({ emit, fetchImpl = globalThis.fetch, piSess
       const completed = {
         ...tool,
         status: output?.status === "rejected" ? "rejected" : output?.status === "failed" ? "failed" : "completed",
-        output,
+        output: name === "create_document" && output?.document
+          ? { ...output, citations: resolveMessageCitations(output.document.markdown, citationEvidence) } : output,
         finishedAt: new Date().toISOString(),
       };
       toolEvent("tool_end", completed);

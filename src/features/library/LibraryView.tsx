@@ -42,7 +42,8 @@ interface LibraryViewProps {
   onUpdateMetadata: (paperId: string, patch: PaperMetadataPatch) => void;
   onCreateGroup: (name: string) => LibraryGroup;
   onDeleteGroup: (groupId: string) => Promise<void>;
-  onDelete: (paperId: string) => Promise<void>;
+  onDelete: (paperId: string, keepExcerpts?:boolean) => Promise<void>;
+  hasNotebookSource?: (id:string)=>boolean;
   onOpenSettings: () => void;
   pipelineStates: Record<string, PaperPipelineState>;
   mineruConfigured: boolean;
@@ -77,7 +78,7 @@ export function LibraryView({
   importing,
   onOpenWordbook, wordbookCount,
   onOpenResearch,
-  onOpenWiki, wikiPageCount,
+  onOpenWiki, wikiPageCount, hasNotebookSource,
 }: LibraryViewProps) {
   const study = useContext(StudyContext);
   const [editing, setEditing] = useState(false);
@@ -87,6 +88,7 @@ export function LibraryView({
   const [deletingGroup, setDeletingGroup] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [keep, setKeep] = useState(true);
   const [deleting, setDeleting] = useState(false);
 
   async function confirmDelete() {
@@ -94,7 +96,8 @@ export function LibraryView({
     setDeleting(true);
     setDeleteError("");
     try {
-      await onDelete(selectedPaper.id);
+      if (hasNotebookSource?.(selectedPaper.id)) await onDelete(selectedPaper.id,keep);
+      else await onDelete(selectedPaper.id);
       setDeleteConfirmOpen(false);
     } catch (error) {
       setDeleteError(error instanceof Error ? error.message : "删除失败，请稍后重试。");
@@ -198,7 +201,7 @@ export function LibraryView({
                     <Pencil size={16} />
                     编辑信息
                   </button>
-                  <button className="danger-button" aria-label="删除文献" onClick={() => { setDeleteError(""); setDeleteConfirmOpen(true); }} type="button">
+                  <button className="danger-button" aria-label="删除文献" onClick={() => { setDeleteError(""); setKeep(true); setDeleteConfirmOpen(true); }} type="button">
                     <Trash2 size={16} />
                     删除文献
                   </button>
@@ -258,6 +261,8 @@ export function LibraryView({
             <div className="delete-dialog-icon"><AlertTriangle size={22} /></div>
             <h2>删除这篇文献？</h2>
             <p>将从文献库移除《{selectedPaper.title}》，同时删除本机保存的原始 PDF、解析资产和这篇论文的 AI 缓存。此操作不可撤销。</p>
+            {hasNotebookSource?.(selectedPaper.id) && <label><input type="checkbox" checked={keep} onChange={e=>setKeep(e.target.checked)}/>
+              在笔记中保留原文摘录，标注来源已删除。取消勾选将一并移除对应摘录，保留个人写作。历史对话和已导出文件不受影响。</label>}
             {deleteError ? <p className="settings-error" role="alert">{deleteError}</p> : null}
             <div className="detail-actions">
               <button className="secondary-button" type="button" disabled={deleting} onClick={() => setDeleteConfirmOpen(false)}>取消</button>

@@ -158,10 +158,11 @@ describe("research Agent", () => {
     }));
     const runtime = createResearchAgentRuntime({ emit: (event: any) => events.push(event), piSessionFactory: factory,
       readLibraryPaper: async (paper: any) => ({ ...paper, blocks: [{ id: "same", pageNumber: 1, text: "Evidence." }] }) });
-    await runtime.start({ scope: "library", library: [{ id: "p1", title: "One" }, { id: "p2", title: "Two" }] },
+    await runtime.start({ scope: "library", library: [{ id: "p1", title: "One", evidenceVersion:"version-one" }, { id: "p2", title: "Two" }] },
       { aiProvider: "deepseek", deepseek: { apiKey: "synthetic-placeholder" } }, history);
     expect(factory).toHaveBeenCalledWith(expect.objectContaining({ history, scope: "library" }));
     await runtime.prompt("对比");
+    expect(events.at(-2).message.citations[0]).toMatchObject({quote:"Evidence.",revision:"version-one"});
     expect(events.at(-2).message.citations.map((item: any) => [item.paperId, item.referenceId])).toEqual([["p1", "p1::same"], ["p2", "p2::same"]]);
     runtime.dispose();
   });

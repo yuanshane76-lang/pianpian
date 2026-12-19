@@ -39,6 +39,7 @@ function normalizeContext(value) {
   })).filter((block) => block.text);
   const library = Array.isArray(source.library) ? source.library.slice(0, LIMITS.library).map((item) => ({
     id: text(item?.id, 200),
+    ...(item?.evidenceVersion ? { evidenceVersion:text(item.evidenceVersion,80) } : {}),
     originalId: text(item?.originalId, 200) || undefined,
     title: text(item?.title, 500),
     authors: Array.isArray(item?.authors) ? item.authors.slice(0, 20).map((author) => text(author, 120)).filter(Boolean) : [],
@@ -50,6 +51,7 @@ function normalizeContext(value) {
     scope,
     paper: paper ? {
       id: text(paper.id, 200),
+      ...(paper.evidenceVersion ? { evidenceVersion:text(paper.evidenceVersion,80) } : {}),
       title: text(paper.title, 500),
       authors: Array.isArray(paper.authors) ? paper.authors.slice(0, 20).map((author) => text(author, 120)).filter(Boolean) : [],
       year: Number.isInteger(paper.year) ? paper.year : null,
