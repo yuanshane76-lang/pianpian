@@ -262,7 +262,7 @@ export function useNotebook() {
   const show = () => setOpen(true);
   const close = () => setOpen(false);
   return {
-    open, show, close,
+    open, show, close, hasStorageError: () => Boolean(store.get().warning),
     add: (entries: NoteInput[], options?: { draftTitle?: string }) => {
       if (!entries.length) return;
       store.add(entries, options);

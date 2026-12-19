@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { ArrowLeft, ArrowRight, BookOpen, ChevronLeft, Columns2, Plus, SlidersHorizontal, X } from "lucide-react";
 import type { PaperRecord } from "../../domain/library";
 import { dimensions, type EvidenceFact, type EvidenceColumn } from "../../domain/comparisonTypes";
-import { analysisKey, combineSegments, planStudy, scopeOf } from "../../domain/comparison";
+import { analysisKey, combineSegments, planStudy, retrySegment, scopeOf } from "../../domain/comparison";
 import { type EvidenceRef, resolveEvidence } from "../../domain/evidence";
 import { fetchSegment, type Desk } from "../../services/studyDesk";
 import type { NotePiece } from "./StudyContext";
@@ -37,7 +37,7 @@ function toggle(list:string[], value:string) {
 function missing(column:EvidenceColumn,k:string) {
   if (["metadata","unavailable","failed"].includes(column.status)) return scopeLabels[column.status];
   if (!column.covered) return "尚未提取";
-  return column.missing.includes(k) ? "论文未报告" : column.status==="abstract" ? "摘要中未找到" : "本次未检索到";
+  return column.status==="abstract" ? "摘要中未找到" : "本次未检索到";
 }
 export function StudyDesk({papers,state:s,change,model,identity,available,onSettings,onJump,onAttach,onRegister,onBack,onNote,onNotes,relations,storageError}:Props) {
   const [dialog,setDialog]=useState<"papers"|"fields"|"preview"|null>(s.ids.length<2 ? "papers" : null);
@@ -103,7 +103,7 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
           if(controller.signal.aborted) return;
           if(!latest.current.some(row=>row.key===key)) {problem="资料已变化，本次结果未使用。";errors++;break;}
           change(old=>({...old,cache:{...old.cache,[key]:{
-            paperId:p.id,parts:{...old.cache[key]?.parts,[part.index]:result},error:problem,
+            paperId:p.id,parts:{...old.cache[key]?.parts,[part.index]:retrySegment(old.cache[key]?.parts[part.index],result)},error:problem,
           }}}));
         } catch(e) {
           if(controller.signal.aborted) return;

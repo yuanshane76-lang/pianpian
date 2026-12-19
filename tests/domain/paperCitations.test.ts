@@ -6,6 +6,9 @@ const paper: PaperRecord = { id: "paper", title: "论文", authors: [], year: nu
   blockData: [{ id: "block", kind: "paragraph", pageNumber: 3, order: 0, text: "Actual source." }] };
 
 describe("current paper references", () => {
+  it("drops citations when a newly parsed document reuses a previously read block number", () => {
+    expect(currentPaperCitations(paper,[{paperId:paper.id,blockId:"block",revision:"old",quote:"Actual source."}])).toEqual([]);
+  });
   it("keeps only verified block identities, drops foreign and nonexistent sources, and deduplicates", () => {
     expect(currentPaperCitations(paper, [
       { paperId: "foreign", blockId: "block" }, { paperId: "paper", blockId: "missing" },

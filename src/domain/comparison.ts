@@ -82,8 +82,32 @@ export function parseSegment(paper:PaperRecord, part:Segment, raw:string): Segme
     }
     facts.push(fact);
   }
-  return {facts, rejected:data.facts.length-facts.length,
-    missing: part.fields.filter(k=>Array.isArray(data.missing) && data.missing.includes(k))};
+  const rejected = data.facts.length - facts.length;
+  const missing: string[] = [];
+  // A missing dimension name is only an unsuccessful search. Display explicit
+  // non-disclosure as a fact with its own checkable source, never a bare claim.
+  for (const item of (Array.isArray(data.missing) ? data.missing : []).slice(0,20)) {
+    if (!item || item.paperId!==paper.id || !part.fields.includes(item.dimension)) continue;
+    const block=part.blocks.find(b=>b.id===item.blockId);
+    const quote=string(item.quote,700);
+    if (!block || !quote || !normalizeQuote(block.text).includes(quote) ||
+        !/\b(?:not (?:reported|disclosed|provided)|do not report|did not report|unreported)\b|未(?:报告|披露|提供)/i.test(quote)) continue;
+    const ref=evidenceFrom(paper,block.id,quote,part.revision);
+    if (ref.status!=="located") continue;
+    missing.push(item.dimension);
+    facts.push({dimension:item.dimension,statement:"论文未报告（请核对原句）",value:"",ref});
+  }
+  return {facts,rejected,missing};
+}
+
+export function retrySegment(previous:SegmentResult|undefined, next:SegmentResult):SegmentResult {
+  if (!previous?.rejected) return next;
+  const facts = [...previous.facts];
+  for (const f of next.facts) {
+    if (!facts.some(item=>item.dimension===f.dimension && item.ref.blockId===f.ref.blockId &&
+      item.ref.quote===f.ref.quote && item.statement===f.statement)) facts.push(f);
+  }
+  return {...next,facts};
 }
 
 export function combineSegments(paper:PaperRecord, total:number, parts:SegmentResult[], error?:string): EvidenceColumn {

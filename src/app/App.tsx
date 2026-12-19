@@ -71,6 +71,7 @@ import { academicTermKey, addWordbookTerm, resolveWordbookSourceBlock, type Word
 import { loadWordbook, saveWordbook } from "../services/wordbook";
 import { loadLibraryWiki, saveLibraryWiki } from "../services/libraryWiki";
 import { ingestPaperWikiPages, removeWikiPaper } from "../domain/libraryWiki";
+import { Relations } from "../features/wiki/Relations";
 import { LibraryWikiView } from "../features/wiki/LibraryWikiView";
 import { WordbookDialog } from "../features/reader/WordbookDialog";
 import { LibraryView } from "../features/library/LibraryView";
@@ -340,7 +341,8 @@ export default function App() {
     return bridge.on<{ requestId: string }>("zhiyan:update:prepare", ({ requestId }) => {
       let saved = false;
       try {
-        if (isBusy || importing || activeParsing.current.size || activeUploads.current.size || wordbookRef.current.error) throw new Error("仍有任务或未恢复的存储错误");
+        if (isBusy || importing || activeParsing.current.size || activeUploads.current.size || wordbookRef.current.error ||
+            storageError || study.storageError || notebook.hasStorageError() || libraryWiki.error) throw new Error("仍有任务或未恢复的存储错误");
         const snapshot: Record<string, string> = {
           "zhiyan-workbench.papers.v1": JSON.stringify(papersRef.current),
           "zhiyan-workbench.groups.v1": JSON.stringify(groups),
@@ -359,7 +361,7 @@ export default function App() {
         setActionError("更新前保存确认失败，请稍后重试。当前程序没有执行安装。");
       });
     });
-  }, [groups, analysisCache, isBusy, importing]);
+  }, [groups, analysisCache, isBusy, importing, storageError, study.storageError, libraryWiki.error]);
 
   useEffect(() => {
     selectedPaperIdRef.current = selectedPaperId;
@@ -805,6 +807,15 @@ export default function App() {
         return;
       }
       setReaderTabs((current) => [...current, paperId]);
+    }
+    const nextBlock = blockId
+      ? papersRef.current.find(p=>p.id===paperId)?.blockData?.find(b=>b.id===blockId)
+      : undefined;
+    if (nextBlock || paperId!==selectedPaperIdRef.current) {
+      selectedBlockRef.current=nextBlock??null;
+      setSelectedBlock(nextBlock??null);
+      setSelectionText("");
+      setAnswer(null);
     }
     if (blockId) {
       setSourceNavigation({ paperId, blockId, requestId: ++sourceNavigationSequence.current });
@@ -1717,6 +1728,11 @@ export default function App() {
     setActionError(null);
     setView("study");
   }
+  function compareConcept(page:{title:string;occurrences:Record<string,unknown>}, mode:"opinions"|"evolution") {
+    const ids = Object.keys(page.occurrences).filter(id=>papers.some(p=>p.id===id));
+    compare({ids:ids.slice(0,5),mode,topic:page.title});
+    if (ids.length>5) setActionError(`本页有 ${ids.length} 篇来源，已选前 5 篇。可在「选择文献」中更换。`);
+  }
   function openEvidence(ref:EvidenceRef) {
     const current = resolveEvidence(ref,papers);
     const target = papers.find(item=>item.id===current.paperId);
@@ -1755,6 +1771,9 @@ export default function App() {
         }
         return result.id;
       }}
+      relations={columns=><Relations papers={papers} columns={columns} topic={study.desk.topic}
+        mode={study.desk.mode==="evolution"?"evolution":"opinions"} onJump={openEvidence} onNote={notebook.add}
+        onCompare={ids=>compare({ids,mode:"matrix",topic:study.desk.topic})}/>}
       onJump={openEvidence} onAttach={attachFullText} onBack={()=>setView("library")}/>
   </>;
   if (view === "research") {
@@ -1768,6 +1787,8 @@ export default function App() {
   if (view === "wiki") {
     return <>{storageWarning}{settingsDialog}{wordbookDialog}{updateCenter}{notePanel}
       <LibraryWikiView
+        onDiscuss={page=>compareConcept(page,"opinions")}
+        onEvolution={page=>compareConcept(page,"evolution")}
         pages={libraryWiki.pages}
         progress={wikiKnowledgeProgress}
         failures={Object.keys(wikiKnowledgeFailures).length ? wikiKnowledgeFailures : null}

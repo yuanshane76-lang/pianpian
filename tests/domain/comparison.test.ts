@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { evidenceFrom, resolveEvidence, versionOf } from "../../src/domain/evidence";
-import { planStudy, parseSegment, combineSegments } from "../../src/domain/comparison";
+import { planStudy, parseSegment, combineSegments, retrySegment } from "../../src/domain/comparison";
 import type { PaperRecord } from "../../src/domain/library";
 import scenarios from "../../scripts/fixtures/studies.json";
 
@@ -32,6 +32,21 @@ describe("selected and versioned study evidence", () => {
     expect(parsed.rejected).toBe(3);
     expect(parseSegment(a,{...segment,blocks:segment.blocks.slice(1)},JSON.stringify({facts:[fact]})).facts).toHaveLength(0);
     expect(() => parseSegment(a,segment,'not-json')).toThrow();
+  });
+  it("requires a verified non-disclosure quote instead of trusting an empty model response", () => {
+    const a=paper("A"), part=planStudy(a,"研究",["方法"])[0];
+    const result=parseSegment(a,part,JSON.stringify({facts:[],missing:["方法"]}));
+    expect(combineSegments(a,1,[result]).missing).toEqual([]);
+    expect(parseSegment(a,part,JSON.stringify({facts:[],missing:[{dimension:"方法",blockId:"method",quote:"not reported"}]})).missing).toEqual([]);
+  });
+  it("keeps successful, selected facts when a rejected sibling is retried", () => {
+    const a=paper("A"), part=planStudy(a,"研究",["方法"])[0];
+    const fact={paperId:"A",blockId:"method",dimension:"方法",quote:part.blocks[0].text,statement:"采用 OLS"};
+    const partial=parseSegment(a,part,JSON.stringify({facts:[fact,{...fact,quote:"invalid"}]}));
+    expect(partial.rejected).toBe(1);
+    const empty={facts:[],missing:[],rejected:0};
+    expect(retrySegment(partial,empty)).toEqual({...partial,rejected:0});
+    expect(retrySegment(partial,{...partial,rejected:0}).facts).toHaveLength(1);
   });
   it("sends no metadata, keeps an abstract separate and never invents a page", () => {
     expect(planStudy(paper("C"),"研究",["方法"])).toHaveLength(0);

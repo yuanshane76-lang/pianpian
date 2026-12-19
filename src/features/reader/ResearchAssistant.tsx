@@ -545,7 +545,8 @@ export function ResearchAssistant({ paper, library, scope = "paper", onAddPaper,
     if (!Array.isArray(candidates)) return [];
     return candidates.flatMap((candidate) => {
       const target = library.find((item) => item.id === candidate?.paperId);
-      return target ? currentPaperCitations(target, [candidate]).map((source) => ({ blockId: candidate.referenceId || `${target.id}::${source.blockId}` })) : [];
+      if (!target || (candidate.referenceId && candidate.referenceId!==`${target.id}::${candidate.blockId}`)) return [];
+      return currentPaperCitations(target, [candidate]).map((source) => ({ blockId: `${target.id}::${source.blockId}` }));
     });
   }
   function jumpToReference(referenceId: string) {
@@ -606,9 +607,13 @@ export function ResearchAssistant({ paper, library, scope = "paper", onAddPaper,
           }
           const content = streaming[item.message.id] ?? item.message.content;
           const references = item.message.role === "assistant" ? verifiedReferences(item.message.citations) : [];
+          const display = item.message.role==="assistant" && streaming[item.message.id]===undefined
+            ? content.replace(/\[引用[:：]([^\]\r\n]+)\]/g, (_match, id:string) =>
+                references.some(ref=>ref.blockId===id.trim()) ? `[引用:${id.trim()}]` : "〔引用待核对〕")
+            : content;
           return <article className={`research-message is-${item.message.role}`} key={`message-${item.message.id}`}>
             <div className="research-message-label">{item.message.role === "user" ? "你" : <><Pianpian />篇篇</>}</div>
-            <div className="research-message-content">{content ? <MarkdownContent text={content}
+            <div className="research-message-content">{content ? <MarkdownContent text={display}
               citations={item.message.role === "assistant" ? streaming[item.message.id] !== undefined ? readSources : references : []}
               onCitation={jumpToReference} /> : <span className="research-placeholder">正在组织回答…</span>}</div>
             {study?.add && item.message.role==="assistant" && streaming[item.message.id]===undefined && content &&
