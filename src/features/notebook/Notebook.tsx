@@ -270,6 +270,7 @@ export function useNotebook() {
       show();
     },
     removeSource: store.removeSource,
+    prepareSourceRemoval: store.prepareSourceRemoval,
     hasSource: store.hasSource,
     panel: (props: Navigation) => open
       ? <NotebookPanel {...props} onClose={close} position={position.current} store={store} />

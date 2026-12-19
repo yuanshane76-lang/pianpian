@@ -112,7 +112,18 @@ export function createNotebookStore() {
   const snapshot = (warning = "") => ({ library, warning, book: current(), canUndo: Boolean(undo.length) });
   let state = snapshot(locked ? "读取笔记失败。原档案未覆盖，当前编辑未能保存，请先导出。" : "");
 
-  function change(next: Library, editKey = "", record = true, mustSave = false) {
+  function publish(next: Library, editKey = "", record = true, warning = "") {
+    if (record && (!editKey || editKey !== lastEdit)) {
+      undo.push(library);
+      if (undo.length > 30) undo.shift();
+    }
+    lastEdit = editKey;
+    library = next;
+    state = snapshot(warning);
+    for (const notify of listeners) notify();
+  }
+
+  function change(next: Library, editKey = "", record = true) {
     let warning = locked ? "原档案读取失败。当前编辑未能保存，请先导出。" : "";
     if (!locked) {
       try {
@@ -121,17 +132,35 @@ export function createNotebookStore() {
         warning = "未能保存本地笔记。请立即导出，并检查本地存储空间。";
       }
     }
-    if (!warning || !mustSave) {
-      if (record && (!editKey || editKey !== lastEdit)) {
-        undo.push(library);
-        if (undo.length > 30) undo.shift();
-      }
-      lastEdit = editKey;
-      library = next;
+    publish(next, editKey, record, warning);
+  }
+
+  // Stage the storage write before deleting the file. Keep the editor and its
+  // undo snapshots intact until the main process confirms the deletion.
+  function prepareSourceRemoval(paperId: string, keepExcerpts: boolean) {
+    const clean = <T extends Draft>(book: T) => ({
+      ...book, entries: book.entries.map(entry => removeExcerpt(entry, paperId, keepExcerpts)),
+    });
+    const scrub = (old: Library) => ({ ...old, books: old.books.map(clean), drafts: old.drafts.map(clean) });
+    const next = scrub(library);
+    let previous: string | null;
+    try {
+      if (locked) throw Error();
+      previous = window.localStorage.getItem(KEY);
+      window.localStorage.setItem(KEY, JSON.stringify(next));
+    } catch {
+      throw Error("无法保存笔记中的引用变更，文献尚未删除。请检查本机存储空间。");
     }
-    state = snapshot(warning);
-    for (const notify of listeners) notify();
-    return !warning;
+    return {
+      commit() {
+        for (let i = 0; i < undo.length; i++) undo[i] = scrub(undo[i]);
+        publish(next, "", false);
+      },
+      rollback() {
+        if (previous === null) window.localStorage.removeItem(KEY);
+        else window.localStorage.setItem(KEY, previous);
+      },
+    };
   }
 
   function update(book: Notebook, editKey = "") {
@@ -216,13 +245,10 @@ export function createNotebookStore() {
       return [...library.books, ...library.drafts, ...undo.flatMap(old => [...old.books, ...old.drafts])]
         .some(book => book.entries.some(entry => entry.refs.some(ref => ref.paperId === paperId && ref.status !== "missing")));
     },
+    prepareSourceRemoval,
     removeSource(paperId: string, keepExcerpts: boolean) {
-      const clean = <T extends Draft>(book: T) => ({
-        ...book, entries: book.entries.map(entry => removeExcerpt(entry, paperId, keepExcerpts)),
-      });
-      // A deletion preference also governs previously removed entries in undo.
-      undo.length = 0;
-      return change({ ...library, books: library.books.map(clean), drafts: library.drafts.map(clean) }, "", false, true);
+      try { prepareSourceRemoval(paperId, keepExcerpts).commit(); return true; }
+      catch { return false; }
     },
   };
 }

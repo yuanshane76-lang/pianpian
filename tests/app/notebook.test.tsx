@@ -128,6 +128,10 @@ describe("notebook", () => {
     await act(async () => api.add([draft(quote)], { draftTitle: "新分析" }));
     await act(async () => { expect(api.removeSource("paper-a", false)).toBe(true); });
     expect(JSON.stringify(window.localStorage)).not.toContain(quote);
+    expect(button("撤销").disabled).toBe(false);
+    await click("撤销");
+    expect(JSON.stringify(window.localStorage)).not.toContain(quote);
+    expect(api.hasSource("paper-a")).toBe(false);
     await restart();
     expect(document.body.textContent).toContain("仍需对照");
     expect(document.body.textContent).not.toContain(quote);

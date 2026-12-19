@@ -27,11 +27,16 @@ export function useDesk() {
       return {...old,ids,topic:launch.topic,mode:launch.mode??"matrix",selected:[],active:undefined,scroll:[0,0]};
     });
   }
-  function forget(id:string) {
-    if(initial.invalid) return;
-    const next=withoutPaper(latest.current,id);
-    saveDesk(next);
-    set(next);
+  function prepareForget(id:string) {
+    const previous=latest.current;
+    const next=withoutPaper(previous,id);
+    try {
+      if(initial.invalid) throw Error();
+      saveDesk(next);
+    } catch {
+      throw Error("无法保存对比记录，文献尚未删除。请检查本机存储空间。");
+    }
+    return {commit:()=>set(next),rollback:()=>saveDesk(previous)};
   }
-  return {desk,change,enter,returning,setReturning,forget,storageError};
+  return {desk,change,enter,returning,setReturning,prepareForget,storageError};
 }

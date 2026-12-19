@@ -955,13 +955,19 @@ export default function App() {
     const paper = papersRef.current.find((item) => item.id === paperId);
     if (!paper) return;
     invalidateAnalysisRequests();
-    if (notebook.hasSource(paperId) && !notebook.removeSource(paperId,keepExcerpts)) {
-      throw Error("无法保存笔记中的引用变更，文献尚未删除。请检查本机存储空间。");
+    const desk = study.prepareForget(paperId);
+    let notes;
+    try {
+      if (notebook.hasSource(paperId)) notes = notebook.prepareSourceRemoval(paperId, keepExcerpts);
+      if (paper.originalId) await deleteOriginalPdf(paper.originalId);
+    } catch (error) {
+      try { notes?.rollback(); } finally { desk.rollback(); }
+      throw error;
     }
-    if (paper.originalId) await deleteOriginalPdf(paper.originalId);
+    notes?.commit();
+    desk.commit();
     queuedImports.current.delete(paperId);
     importQueue.forgetPaper(paperId);
-    study.forget(paperId);
     setPapers((current) => removePaper(current, paperId));
     setLibraryWiki(current => current.error ? current : { ...current, pages: removeWikiPaper(current.pages, paperId) });
     setWikiKnowledgeFailures(current => { const next = { ...current }; delete next[paperId]; return next; });
