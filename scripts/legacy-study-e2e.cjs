@@ -4,6 +4,9 @@
  *
  * node scripts/legacy-study-e2e.cjs seed <old-root> <studies> <new-run> <electron.exe>
  * node scripts/legacy-study-e2e.cjs verify <root> <studies> <new-run> <electron.exe> <seed-run>
+ * node scripts/legacy-study-e2e.cjs package <root> <studies> <new-run> <Pianpian.exe> <seed-run> [resume-run]
+ * The package command uses the installed app's real entry point, with a
+ * temporary profile. Its version must agree with <root>/package.json.
  * For write-interruption testing replace "verify" with "interrupt" on the
  * upgrade version. Re-open with "verify" plus the interrupted run as a sixth
  * path. "verify" with the original root and the seed alone is the rollback.
@@ -232,10 +235,16 @@ async function inspect(page) {
 
 // Recreate only the data the workbench consumes. Chromium transient caches
 // and locks do not belong in a rollback archive. Verify every copied byte.
-function manifest(folder, live = false) {
+function profilePath(folder,part,packaged) {
+  // The source harness sets sessionData to a subdirectory. Production
+  // Electron keeps Local Storage and Local State directly under userData.
+  return path.join(folder,packaged ? part.replace(/^session[\\/]/,"") : part);
+}
+
+function manifest(folder, live = false, packaged = false) {
   const entries={};
   const walk=part=>{
-    const file=path.join(folder,part);
+    const file=profilePath(folder,part,packaged);
     const stat=fs.lstatSync(file);
     if(stat.isDirectory()) {
       for(const name of fs.readdirSync(file).sort()) walk(path.join(part,name));
@@ -271,20 +280,23 @@ async function execute() {
   const { _electron } =require("playwright");
   const [mode,...args]=process.argv.slice(2);
   const [root,studies,run,executablePath,seed,resume]=args.map(s=>path.resolve(s));
-  assert(["seed","verify","interrupt"].includes(mode));
-  assert(fs.existsSync(path.join(root,"dist","index.html")));
+  assert(["seed","verify","interrupt","package"].includes(mode));
+  const packaged=mode==="package";
   assert(!fs.existsSync(run),"Run directory must be new.");
   const version=read(path.join(root,"package.json")).version;
-  const html=fs.readFileSync(path.join(root,"dist","index.html"),"utf8");
-  const bundle=html.match(/assets\/index-[\w-]+\.js/)?.[0];
+  const bundle=packaged ? "resources/app.asar" : fs.readFileSync(path.join(root,"dist","index.html"),"utf8")
+    .match(/assets\/index-[\w-]+\.js/)?.[0];
   assert(bundle,"Renderer bundle not found");
+  const artifact=path.join(packaged ? path.dirname(executablePath) : path.join(root,"dist"),bundle);
   const {ids,studiesById,meta}=studyFiles(studies);
   const profile=path.join(run,"profile");
   const start=Date.now();
-  const report={type:trialTag,mode,version,bundle,bundleSha256:sha(fs.readFileSync(path.join(root,"dist",bundle))),
+  const report={type:trialTag,mode,version,bundle,bundleSha256:sha(fs.readFileSync(artifact)),
     checks:[],actions:[],errors:[],manualMinutes:null,
-    repairedPiAdapter:process.env.PP_TEST_REPAIRED_PI === "1",
-    scope:"Isolated desktop from built source. Local synthetic MinerU replies, Pi SSE, model and literature endpoints. No human task timing."};
+    repairedPiAdapter:!packaged && process.env.PP_TEST_REPAIRED_PI === "1",
+    scope:packaged ? "Packaged app with copied synthetic profile. Main-process fetch blocked. No human task timing."
+      : "Isolated desktop from built source. Local synthetic MinerU replies, Pi SSE, model and literature endpoints. No human task timing."};
+  if (packaged) report.exeSha256=sha(fs.readFileSync(executablePath));
   const reportFile=path.join(run,"run.json");
   fs.mkdirSync(run,{recursive:true});
   save(reportFile,report);
@@ -301,17 +313,43 @@ async function execute() {
     save(path.join(run,"frozen-seed-sha256.json"),baseline);
     report.seed=path.basename(seed);
     report.input=path.basename(source);
+    const sourceProfile=path.join(source,"profile");
+    const fromPackage=input.mode==="package";
     for (const part of ["documents","research-history","service-settings.enc.json","session/Local Storage","session/Local State"])
-      copyTree(path.join(source,"profile",part),path.join(profile,part));
-    assert.deepEqual(manifest(profile),manifest(path.join(source,"profile")));
-    report.beforeOpenFiles=Object.keys(manifest(profile)).length;
+      copyTree(profilePath(sourceProfile,part,fromPackage),profilePath(profile,part,packaged));
+    const copied=manifest(profile,false,packaged);
+    assert.deepEqual(copied,manifest(sourceProfile,false,fromPackage));
+    report.beforeOpenFiles=Object.keys(copied).length;
   }
-  const env={...process.env,PP_STUDY_TEST:JSON.stringify({root,studies,run,profile,mode})};
+  const env=packaged ? {...process.env} : {...process.env,PP_STUDY_TEST:JSON.stringify({root,studies,run,profile,mode})};
   let electron,page;
   try {
     electron=await _electron.launch({executablePath,
-      args:[__filename,"--force-device-scale-factor=1","--disable-background-networking","--disable-backgrounding-occluded-windows",
+      args:[packaged ? "--user-data-dir="+profile : __filename,"--force-device-scale-factor=1","--disable-background-networking","--disable-backgrounding-occluded-windows",
         "--disable-renderer-backgrounding","--disable-component-update"],cwd:path.resolve(__dirname,".."),env,timeout:60000});
+    if(packaged) {
+      report.runtime=await electron.evaluate(({app,BrowserWindow})=>{
+        const quiet=win=>{
+          win.hide();
+          win.show=()=>{};
+          win.webContents.setBackgroundThrottling(false);
+        };
+        app.on("browser-window-created",(_,win)=>quiet(win));
+        BrowserWindow.getAllWindows().forEach(quiet);
+        globalThis.studyStats={rejected:[]};
+        globalThis.fetch=async()=>{
+          globalThis.studyStats.rejected.push("blocked");
+          throw Error("Network disabled during the offline upgrade test.");
+        };
+        return {version:app.getVersion(),packaged:app.isPackaged,appPath:app.getAppPath(),
+          userData:app.getPath("userData"),sessionData:app.getPath("sessionData")};
+      });
+      assert.equal(report.runtime.userData,profile);
+      assert.equal(report.runtime.sessionData,profile);
+      assert.equal(report.runtime.packaged,true);
+      assert.equal(report.runtime.version,version);
+      assert.equal(report.runtime.appPath,artifact);
+    }
     page=await electron.firstWindow({timeout:30000});
     page.setDefaultTimeout(16000);
     page.on("pageerror",e=>report.errors.push(e.message));
@@ -412,7 +450,7 @@ async function execute() {
     assert.equal(await page.locator(".settings-overlay").count(),0,"Saved synthetic service settings did not reopen.");
     const hasNotebook = await button("研究笔记").count()===1;
     const newNote="A、D 的样本外符号相反，先核查同一预测窗口。";
-    if (mode==="interrupt") assert(hasNotebook,"Missing notebook entry in renderer");
+    if (mode==="interrupt" || packaged) assert(hasNotebook,"Missing notebook entry in renderer");
     if(mode!=="seed" && hasNotebook) {
       await click("研究笔记");
       const dialog=page.getByRole("dialog",{name:"研究笔记"});
@@ -513,9 +551,9 @@ async function execute() {
     assert.deepEqual(report.errors,[]);
     report.stats=await electron.evaluate(()=>globalThis.studyStats);
     assert.deepEqual(report.stats.rejected,[]);
-    assert.equal(report.stats.imports.length,mode==="seed"?4:0);
+    if(!packaged) assert.equal(report.stats.imports.length,mode==="seed"?4:0);
     if(seed) {
-      assert.deepEqual([report.stats.direct,report.stats.publicSearch,report.stats.localModel],[[],[],[]]);
+      if(!packaged) assert.deepEqual([report.stats.direct,report.stats.publicSearch,report.stats.localModel],[[],[],[]]);
       assert.deepEqual(manifest(path.join(seed,"profile")),read(path.join(run,"frozen-seed-sha256.json")));
       mark("Frozen profile unchanged. Original PDF, parse, task and full conversation files match.");
     }
