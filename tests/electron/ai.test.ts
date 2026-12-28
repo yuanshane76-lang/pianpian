@@ -401,3 +401,17 @@ it("only sends study blocks and the user's chosen dimensions to the active model
     expect(prompt).not.toContain("Private");
   }
 });
+
+it("binds comparison replies to short local source handles and surfaces a truncated stream", async () => {
+  const settings={...DEFAULT, aiProvider:"deepseek",deepseek:{...DEFAULT.deepseek,apiKey:"synthetic"}};
+  const request={operation:"comparison",question:"比较方法",dimensions:["方法","研究对象"],
+    paper:{id:"a",title:"A",blockData:[{id:"private-locator",sourceId:"P1S2",kind:"paragraph",text:"Original."}]}};
+  const http=vi.fn().mockResolvedValue(sseResponse(JSON.stringify({choices:[
+    {delta:{content:'{"facts":['},finish_reason:"length"}
+  ]})));
+  await expect(callModel(settings,request,http)).rejects.toThrow("模型输出被截断");
+  const [system,prompt]=JSON.parse(http.mock.calls[0][1].body).messages;
+  expect(system.content).toContain("sourceId");
+  expect(JSON.parse(prompt.content).blocks).toEqual([{sourceId:"P1S2",kind:"paragraph",text:"Original."}]);
+  expect(http).toHaveBeenCalledTimes(1);
+});

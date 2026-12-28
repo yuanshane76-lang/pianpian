@@ -20,6 +20,8 @@ export interface EvidenceColumn {
   missing: string[];
   /** Number of input segments checked, including valid empty results. */
   covered: number;
+  /** Candidate citations discarded independently of reading coverage. */
+  rejected?: number;
   total: number;
   error?: string;
 }

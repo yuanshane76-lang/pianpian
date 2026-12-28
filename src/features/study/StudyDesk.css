@@ -33,8 +33,9 @@
 .study-grid tbody th{font-weight:500;font-size:12px;line-height:2;color:var(--ink-soft)}
 .study-status,.study-cap,.study-cell small,.study-pick small,.study-grid th small{color:var(--muted-strong);font-size:11px;font-weight:400}
 .study-cap button{padding:3px}.study-status{margin-top:6px}
-.study-grid th small{color:var(--warn-ink);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.study-status button{margin-left:6px;padding:2px 5px;font-size:11px}
+.study-grid th small{color:var(--warn-ink);display:block;line-height:1.6;white-space:normal;overflow-wrap:anywhere;margin-top:3px}
+.study-status button,.study-grid th small button,.study-meta .study-recover{margin-left:6px;padding:2px 5px;font-size:11px}
+.study-grid th small button,.study-meta .study-recover{color:var(--teal-dark);border-color:var(--accent-line);background:var(--accent-wash)}
 .study-grid .study-cell{width:100%;min-height:64px;font-size:13px;padding:12px 16px;display:flex;flex-direction:column;line-height:1.65;border:0;border-radius:0;text-align:left;align-items:start;justify-content:center;background:transparent;overflow-wrap:anywhere}
 .study-cell small{color:var(--teal-dark)}.study-cell em{font-style:normal;color:var(--muted);font-size:12px}
 .study-grid td:hover,.study-grid td[data-current=true]{background:var(--accent-wash)}

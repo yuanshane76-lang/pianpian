@@ -18,9 +18,17 @@
 
 Pianpian is a desktop paper reader for Chinese-speaking readers of English research. The **original PDF is the reading surface**: layout, figures, and equations stay intact, with reading assistance alongside each paragraph. Originals, reading progress, vocabulary, and analysis caches are persisted locally.
 
-Current version: `0.4.3` · Primary distribution target: `Windows x64` · Built with `Electron / React / TypeScript`
+Development version `0.9.0` · `Windows x64` · `Electron / React / TypeScript` · [Published installers](https://github.com/yuanshane76-lang/pianpian-releases/releases)
 
 > These language options translate the repository documentation. The application interface and reading assistance currently focus on Chinese.
+
+## Compare papers against the original text
+
+Ask one question across two to five papers. Compare methods, samples, and findings side by side, then open a cell to check the quoted passage on its original page. Save the evidence you choose and your own interpretation to a research notebook. Export to Word, Markdown, or Obsidian.
+
+The preview shows the selected passages, estimated requests, and retry limit. If a response is cut short, Pianpian can retry the fields in two groups. Choose **补齐** to resume unfinished work. Use **重新核对引文** to revisit excluded quotations separately. A completed extraction still needs your judgment about what the evidence supports.
+
+[Walkthrough and screenshots in Chinese](docs/文献综述工作流.md)
 
 ## Recent updates
 
@@ -131,14 +139,15 @@ For a web preview, use `npm run dev` and visit `http://127.0.0.1:4173/`. The pre
 ### Build the Windows installer and ZIP
 
 ```powershell
-npm run make:win
+npm run check
+npm run release:build
 ```
 
-This runs the quality checks and builds a Windows x64 installer and ZIP:
+These commands run the quality checks and create local Windows x64 builds. Publishing is a separate step.
 
 ```text
-out/installer/Pianpian-Setup-0.4.3-x64.exe
-out/installer/Pianpian-0.4.3-x64.zip
+out/installer/Pianpian-Setup-0.9.0-x64.exe
+out/installer/Pianpian-0.9.0-x64.zip
 ```
 
 The installer supports in-app updates. Extract the **entire ZIP directory** and launch `Pianpian.exe` for a portable setup; Node.js is not needed on the recipient's machine. Windows may show a security prompt because the installer has no commercial code-signing certificate. Users configure their own service credentials.
