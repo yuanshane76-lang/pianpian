@@ -110,10 +110,10 @@ async function attach({ app, session }, fixtures) {
   // upload identification, not to fill omitted dimensions or missing blocks.
   function compare({ blocks, dimensions, paperId, question }) {
     const facts = [];
-    for (const { id, text } of blocks) {
+    for (const { id, sourceId, text } of blocks) {
       const add = (dimension, statement, value, extra) => {
         if (dimensions.includes(dimension)) facts.push({
-          paperId, dimension, blockId: id, quote: text, statement, value, ...extra,
+          paperId, dimension, ...(sourceId ? {sourceId} : {blockId:id,quote:text}), statement, value, ...extra,
         });
       };
       if (/US equities/.test(text)) add("研究对象", "考察美国股票。", "美国股票");

@@ -1,5 +1,5 @@
 import { getDesktopBridge } from "../platform/electron";
-import { type Segment, type SegmentResult, parseSegment } from "../domain/comparison";
+import { type Segment, type SegmentResult, comparisonSources, parseSegment, retryableOutput } from "../domain/comparison";
 import { dimensions } from "../domain/comparisonTypes";
 import type { PaperRecord } from "../domain/library";
 
@@ -39,16 +39,39 @@ export function withoutPaper(desk:Desk,id:string):Desk {
     selected:[], checked:desk.checked.filter(k=>!k.startsWith(id+"|")),
     cache:Object.fromEntries(Object.entries(desk.cache).filter(([,row])=>row.paperId!==id))};
 }
-export async function fetchSegment(paper:PaperRecord, segment:Segment, signal:AbortSignal) {
+async function requestEvidence(paper:PaperRecord, segment:Segment, signal:AbortSignal) {
   const bridge=getDesktopBridge();
   if(!bridge?.stream) throw Error("请在篇篇桌面版配置模型后重试。");
   if(signal.aborted) throw new DOMException("已停止","AbortError");
   const output=await bridge.stream<string>("zhiyan:ai:run",{
     operation:"comparison",question:segment.question,dimensions:segment.fields,
-    paper:{id:paper.id,title:paper.title,blockData:segment.blocks.map(({id,kind,text})=>({id,kind,text}))},
+    paper:{id:paper.id,title:paper.title,blockData:comparisonSources(segment)},
   },()=>{},cancel=>{
     signal.addEventListener("abort",cancel,{once:true});
     return ()=>signal.removeEventListener("abort",cancel);
   });
+  if(signal.aborted) throw new DOMException("已停止","AbortError");
   return parseSegment(paper,segment,output);
+}
+
+// Limit a failed response to one split. Network, billing, permission and
+// cancellation errors never trigger a second submission.
+export function maxSegmentRequests(part: Segment) {
+  return part.fields.length > 1 ? 3 : 1;
+}
+
+export async function fetchSegment(paper:PaperRecord, part:Segment, signal:AbortSignal,
+  checkpoint:(partial:SegmentResult)=>void, progress:(group:1|2)=>void):Promise<SegmentResult> {
+  try {
+    return await requestEvidence(paper,part,signal);
+  } catch(error) {
+    if(signal.aborted || !retryableOutput(error) || maxSegmentRequests(part)===1) throw error;
+  }
+  const middle=Math.ceil(part.fields.length/2);
+  const pendingFields=part.fields.slice(middle);
+  progress(1);
+  const first=await requestEvidence(paper,{...part,fields:part.fields.slice(0,middle)},signal);
+  checkpoint({...first,pendingFields});
+  progress(2);
+  return requestEvidence(paper,{...part,fields:pendingFields},signal);
 }

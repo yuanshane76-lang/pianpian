@@ -875,3 +875,46 @@ it("runs only selected texts, keeps successful columns and reopens the same anch
   expect(container.textContent).toContain("预计 0 次");
   expect(jobs).toHaveLength(3);
 });
+
+it("splits truncated study output once, resumes only the missing dimensions, and skips rejected quotes in other papers",async()=>{
+  const second={...paper,id:"b",originalId:"second",sourcePath:"local://other",title:"Other paper"};
+  const {container,jobs}=await mount(paper,true,[second],{libraryOnly:true,mineruStatus:{state:"done"}});
+  const click=async(label:string)=>{
+    const node=Array.from(container.querySelectorAll<HTMLElement>("button,input")).find(el=>
+      el.getAttribute("aria-label")===label || el.textContent?.trim()===label);
+    if(!node)throw Error("Missing "+label);
+    await act(async()=>node.click());
+  };
+  await click("文献对比");
+  for(const p of [paper,second])await click(p.title);
+  await click("查看对比");await click("核对范围并提取");
+  expect(container.textContent).toContain("最多 6 次");
+  await click("确认提取");
+  const truncate=()=>Error("模型输出被截断，请缩短所选内容后重试");
+  await act(async()=>jobs[0].fail(truncate()));
+  const first=jobs[1].request as any;
+  const verified={dimension:first.dimensions[0],sourceId:first.paper.blockData[0].sourceId,statement:"保留我"};
+  await act(async()=>jobs[1].finish(JSON.stringify({paperId:paper.id,facts:[verified]})));
+  const last=jobs[2].request as any;
+  expect([...first.dimensions,...last.dimensions]).toEqual((jobs[0].request as any).dimensions);
+  await act(async()=>jobs[2].fail(truncate()));
+  await act(async()=>jobs[3].finish(JSON.stringify({paperId:"b",facts:[{...verified,sourceId:"invalid"}]})));
+  expect(container.textContent).toContain("保留我");
+  expect(container.textContent).toContain("1 条候选引文");
+  await click("补齐 1 段");
+  expect(container.querySelector(".study-dialog")?.textContent).toContain("预计 1 次");
+  expect(container.querySelector(".study-dialog")?.textContent).not.toContain("Other paper");
+  await click("确认提取");
+  expect((jobs[4].request as any).dimensions).toEqual(last.dimensions);
+  await act(async()=>jobs[4].finish('{"facts":[]}'));
+  expect(jobs).toHaveLength(5);
+  expect(container.textContent).toContain("保留我");
+  expect(container.textContent).not.toContain("补齐 1 段");
+  expect(container.textContent).toContain("1 条候选引文");
+  await click("重新核对引文");
+  expect(container.querySelector(".study-dialog")?.textContent).toContain("Other paper");
+  await click("确认提取");
+  expect(jobs[5].request.paper.id).toBe("b");
+  await act(async()=>jobs[5].finish('{"facts":[]}'));
+  expect(container.textContent).not.toContain("1 条候选引文");
+});

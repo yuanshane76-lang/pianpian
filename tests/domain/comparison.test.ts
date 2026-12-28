@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { evidenceFrom, resolveEvidence, versionOf } from "../../src/domain/evidence";
-import { planStudy, parseSegment, combineSegments, retrySegment } from "../../src/domain/comparison";
+import { planStudy, comparisonSources, parseSegment, combineSegments, retrySegment } from "../../src/domain/comparison";
 import type { PaperRecord } from "../../src/domain/library";
 import scenarios from "../../scripts/fixtures/studies.json";
 
@@ -80,5 +80,46 @@ describe("selected and versioned study evidence", () => {
     expect(column.facts[0].ref.page).toBe(661);
     expect(column.status).toBe("partial");
     expect(column.missing).toEqual([]);
+  });
+});
+
+describe("文献对比的原句与覆盖范围", () => {
+  it("uses only source IDs from the current paper and segment, without automatically verifying the claim", () => {
+    const part=planStudy(a,"方法",["方法"])[0];
+    const [source]=comparisonSources(part);
+    const linked={sourceId:source.sourceId,statement:"以日度样本回归",dimension:"方法"};
+    const r=parseSegment(a,part,JSON.stringify({paperId:"A",facts:[
+      linked, {...linked,paperId:"B"}, {...linked,sourceId:"not-sent"}, {...linked,quote:"invalid"},
+      {...linked,blockId:"other"}, {...linked,dimension:"未请求的项"},
+    ]}));
+    expect(r.rejected).toBe(5);
+    expect(r.facts).toHaveLength(1);
+    expect(r.facts[0].ref).toMatchObject({blockId:source.id,quote:source.text,status:"located"});
+    expect(r.facts[0].ref.verified).not.toBe(true);
+    expect(parseSegment(a,part,JSON.stringify({paperId:"B",facts:[linked]})).facts).toHaveLength(0);
+    expect(parseSegment(a,{...part,index:part.index+1},JSON.stringify({paperId:"A",facts:[linked]})).facts).toHaveLength(0);
+  });
+  it("anchors long paragraphs to contiguous text, including the final sentence",()=>{
+    const block={...a.blockData![0],text:"Results were measured. ".repeat(800)+"这是末尾的结论。"};
+    const long={...a,blockData:[block]};
+    const parts=planStudy(long,"方法",["方法"]);
+    const sources=parts.flatMap(comparisonSources);
+    expect(new Set(sources.map(s=>s.sourceId)).size).toBe(sources.length);
+    expect(sources.every(s=>s.text.length<=500 && block.text.includes(s.text))).toBe(true);
+    expect(sources.at(-1)?.text).toContain("这是末尾的结论。");
+    const tail=parts.at(-1)!;
+    const r=parseSegment(long,tail,JSON.stringify({paperId:"A",facts:[{
+      sourceId:sources.at(-1)?.sourceId,statement:"结论",dimension:"方法",
+    }]}));
+    expect(r.facts[0].ref.quote).toContain("这是末尾的结论。");
+  });
+  it("does not call four completed segments incomplete when six proposed quotes were rejected",()=>{
+    const ok={facts:[],missing:[],rejected:0};
+    const column=combineSegments(a,4,[ok,ok,ok,{...ok,rejected:6}]);
+    expect(column).toMatchObject({status:"ready",covered:4,total:4,rejected:6});
+    expect(column.error).toBeUndefined();
+    expect(combineSegments(a,4,[ok,ok,ok,{...ok,pendingFields:["方法"]}])).toMatchObject({covered:3,status:"partial"});
+    expect(combineSegments(a,4,[ok,{...ok,rejected:2}],"模型输出被截断，请缩短所选内容后重试")
+      .error).not.toContain("缩短所选内容");
   });
 });

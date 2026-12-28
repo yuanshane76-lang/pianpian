@@ -4,7 +4,7 @@ import type { PaperRecord } from "../../domain/library";
 import { dimensions, type EvidenceFact, type EvidenceColumn } from "../../domain/comparisonTypes";
 import { analysisKey, combineSegments, planStudy, retrySegment, scopeOf } from "../../domain/comparison";
 import { type EvidenceRef, resolveEvidence } from "../../domain/evidence";
-import { fetchSegment, type Desk } from "../../services/studyDesk";
+import { fetchSegment, maxSegmentRequests, type Desk } from "../../services/studyDesk";
 import type { NotePiece } from "./StudyContext";
 import "./StudyDesk.css";
 
@@ -26,7 +26,7 @@ interface Props {
   storageError:boolean;
 }
 
-const scopeLabels = {ready:"正文就绪",abstract:"仅摘要",metadata:"仅元数据",unavailable:"正文不可用",failed:"提取失败",partial:"覆盖不全"};
+const scopeLabels = {ready:"正文就绪",abstract:"仅摘要",metadata:"仅元数据",unavailable:"正文不可用",failed:"提取失败",partial:"部分已读"};
 const defaults = ["研究问题","研究对象","样本与时间","方法","指标","结论","局限"];
 function factId(f:EvidenceFact) {
   return [f.ref.paperId,f.ref.revision,f.ref.blockId,f.dimension,f.ref.quote,f.statement].join("|");
@@ -36,11 +36,13 @@ function toggle(list:string[], value:string) {
 }
 function availabilityLabel(paper:PaperRecord,column:EvidenceColumn) {
   if(paper.parseError && column.status==="unavailable") return "解析失败 · 正文不可用";
-  if(column.total && !column.covered && !column.error) return scopeLabels[column.status]+" · 尚未提取";
+  if(column.total && !column.covered && !column.error && column.status!=="partial") return scopeLabels[column.status]+" · 尚未提取";
+  if(column.status==="ready" && column.covered===column.total && column.total) return "已读完";
   return scopeLabels[column.status];
 }
 function missing(column:EvidenceColumn,k:string) {
   if (["metadata","unavailable","failed"].includes(column.status)) return scopeLabels[column.status];
+  if (column.status==="partial") return "尚有片段未完成";
   if (!column.covered) return "尚未提取";
   return column.status==="abstract" ? "摘要中未找到" : "本次未检索到";
 }
@@ -52,6 +54,7 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
   const [progress,setProgress]=useState("");
   const [notice,setNotice]=useState("");
   const [only,setOnly]=useState("");
+  const [recheck,setRecheck]=useState(false);
   const worker=useRef<AbortController|null>(null);
   const scroll=useRef<HTMLDivElement>(null);
   const chosen=s.ids.map(id=>papers.find(p=>p.id===id)).filter((p):p is PaperRecord=>!!p);
@@ -79,16 +82,35 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
     const saved=s.cache[key];
     const results=Object.values(saved?.parts??{});
     const column = combineSegments(p,segments.length,results,saved?.error);
-    return {p,key,segments,column,needed:segments.filter(seg=>!saved?.parts[seg.index] || saved.parts[seg.index].rejected)};
+    const needed=segments.flatMap(seg=>{
+      const result=saved?.parts[seg.index];
+      if(!result) return [seg];
+      if(!result.pendingFields?.length) return [];
+      const fields=seg.fields.filter(k=>result.pendingFields!.includes(k));
+      return [{...seg,fields:fields.length ? fields : seg.fields}];
+    });
+    const rejected=segments.filter(seg=>{
+      const result=saved?.parts[seg.index];
+      return result?.rejected && !result.pendingFields?.length;
+    });
+    return {p,key,segments,column,needed,rejected};
   });
-  const todo=rows.filter(row=>!only || row.p.id===only);
+  const gaps=rows.reduce((n,r)=>n+r.needed.length,0);
+  const seen=rows.some(r=>r.column.covered || r.column.error || r.column.status==="partial");
+  const excluded=rows.reduce((n,r)=>n+(r.column.rejected??0),0);
+  const todo=rows.filter(r=>!only || r.p.id===only)
+    .map(r=>({...r,needed:recheck?r.rejected:r.needed}));
   const count=todo.reduce((n,r)=>n+r.needed.length,0);
+  const ceiling=todo.flatMap(r=>r.needed).reduce((n,part)=>n+maxSegmentRequests(part),0);
+  const targets=seen && count ? todo.filter(row=>row.needed.length) : todo;
   const selected=rows.flatMap(r=>r.column.facts).filter(f=>s.selected.includes(factId(f)));
   const current=rows.find(row=>row.p.id===s.active?.id);
   const facts=current?.column.facts.filter(f=>f.dimension===s.active?.field)??[];
   const busy=!!progress;
   const promptReady=chosen.length>=2 && chosen.length<=5 && !!s.question.trim() && s.fields.length>0;
-  function preview(id="") { setNotice(""); setOnly(id); setDialog("preview"); }
+  function preview(id="",quotes=false) {
+    setNotice(""); setOnly(id); setRecheck(quotes); setDialog("preview");
+  }
 
   async function run() {
     if(worker.current||!count||!available||!promptReady) return;
@@ -96,32 +118,48 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
     worker.current=controller;
     setDialog(null);
     let index=0;
-    let errors=0;
+    setNotice("");
     for(const {p,key,needed} of todo) {
-      let problem="";
+      const isCurrent=()=>latest.current.some(row=>row.key===key);
+      let problem=recheck ? s.cache[key]?.error??"" : "";
       for(const part of needed) {
         if(controller.signal.aborted) return;
-        if(!latest.current.some(row=>row.key===key)) {problem="材料或配置已变化，请重新核对。";errors++;break;}
-        setProgress(`正在提取 ${++index} / ${count} · ${p.title}`);
-        try {
-          const result=await fetchSegment(p,part,controller.signal);
-          if(controller.signal.aborted) return;
-          if(!latest.current.some(row=>row.key===key)) {problem="资料已变化，本次结果未使用。";errors++;break;}
+        const check=()=>{
+          if(controller.signal.aborted) throw new DOMException("已停止","AbortError");
+          if(!isCurrent()) throw Error("材料或模型已变化，请重新核对。");
+        };
+        let deferred:Awaited<ReturnType<typeof fetchSegment>> | undefined;
+        const save=(result:Awaited<ReturnType<typeof fetchSegment>>)=>{
+          check();
+          // A failed optional recheck must never create a gap in a finished paper.
+          if(recheck && result.pendingFields?.length){ deferred=result; return; }
+          const next=deferred ? retrySegment(deferred,result) : result;
+          const error=problem;
           change(old=>({...old,cache:{...old.cache,[key]:{
-            paperId:p.id,parts:{...old.cache[key]?.parts,[part.index]:retrySegment(old.cache[key]?.parts[part.index],result)},error:problem,
+            paperId:p.id,parts:{...old.cache[key]?.parts,[part.index]:retrySegment(old.cache[key]?.parts[part.index],next)},error,
           }}}));
+        };
+        index++;
+        setProgress(`正在${recheck?"核对引文":"提取"} ${index} / ${count} · ${p.title}`);
+        try {
+          check();
+          const result=await fetchSegment(p,part,controller.signal,save,group=>{
+            check();
+            setProgress(`正在分组补齐 ${index} / ${count} · 第 ${group} / 2 组 · ${p.title}`);
+          });
+          save(result);
         } catch(e) {
           if(controller.signal.aborted) return;
-          errors++;
-          problem=e instanceof Error ? e.message : "提取失败，请重试此篇。";
-          change(old=>({...old,cache:{...old.cache,[key]:{paperId:p.id,parts:old.cache[key]?.parts??{},error:problem}}}));
+          if(!isCurrent()){setNotice("材料或模型已变化，请重新核对。");break;}
+          const error=e instanceof Error ? e.message : "提取失败，请重试此篇。";
+          // Rechecking an excluded candidate cannot invalidate an already read segment.
+          if(recheck){setNotice("引文核对未完成，已保留原有证据。");continue;}
+          problem=error;
+          change(old=>({...old,cache:{...old.cache,[key]:{paperId:p.id,parts:old.cache[key]?.parts??{},error}}}));
         }
       }
     }
-    if(!controller.signal.aborted){
-      setNotice(errors?`${errors} 个片段未完成。保留已有证据，可单独重试。`:"提取完成。点单元格对照原句，判断它是否支持这项结论。");
-      setProgress(""); worker.current=null;
-    }
+    if(worker.current===controller){setProgress(""); worker.current=null;}
   }
   function move(id:string, step:number) {
     const ids=[...s.ids], index=ids.indexOf(id);
@@ -134,6 +172,11 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
   function selectMaterial(id:string) {
     patch({ids:toggle(s.ids,id),selected:[],active:undefined});
   }
+  const summary=seen && gaps
+    ? `还差 ${gaps} 段，已有证据已保留。`
+    : seen && excluded ? `已读完可用片段。已排除 ${excluded} 条候选引文，不影响其余证据。`
+    : seen ? "已读完可用片段。点单元格查看原句，判断是否支持解读。"
+    : s.mode!=="matrix" && s.topic ? `知识页 · ${s.topic}` : `${s.fields.length} 项维度 · 仅比较所选材料`;
   const filtered=papers.filter(p=>[p.title,p.doi,...p.authors].join(" ").toLowerCase().includes(search.toLowerCase()));
   const sorted = [...chosen,...filtered.filter(p=>!s.ids.includes(p.id))];
   return <main className="study-desk">
@@ -154,8 +197,9 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
         <button className="study-primary" onClick={()=>preview()} disabled={!promptReady}>核对范围并提取</button>}
     </div>
     <div className="study-meta">
-      <span role="status">{storageError ? "本地对比记录无法读写，请检查可用空间。当前操作可能无法恢复。": progress||notice||
-        (s.mode!=="matrix" && count>0 ? `还有 ${count} 个片段待提取。请先核对范围。` : s.mode!=="matrix" && s.topic ? `知识页 · ${s.topic}` : `${s.fields.length} 项维度 · ${rows.filter(r=>r.column.covered).length} 篇已分析 · 仅比较所选材料`)}</span>
+      <span role="status">{storageError ? "本地对比记录无法读写，请检查可用空间。当前操作可能无法恢复。": progress||notice||summary}</span>
+      {!busy && seen && gaps>0 && <button className="study-recover" disabled={!promptReady} onClick={()=>preview()}>补齐 {gaps} 段</button>}
+      <span className="study-flex"/>
       {onNote && <button onClick={()=>addToNotes(selected)} disabled={!selected.length}>加入笔记 · {selected.length}</button>}
     </div>
     {s.mode!=="matrix" && relations ? relations(rows.map(row=>row.column)) :
@@ -163,15 +207,17 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
     <div className="study-main">
       <div className="study-grid" ref={scroll}>
         <table style={{minWidth:142+chosen.length*252}}>
-          <thead><tr><th>对比维度</th>{rows.map(({p,column,needed},n)=><th key={p.id}>
+          <thead><tr><th>对比维度</th>{rows.map(({p,column,needed,rejected},n)=><th key={p.id}>
             <div className="study-cap"><span>文献 {n+1}</span><div>
               <button aria-label={`左移 ${p.title}`} disabled={busy||!n} onClick={()=>move(p.id,-1)}><ArrowLeft size={13}/></button>
               <button aria-label={`右移 ${p.title}`} disabled={busy||n===chosen.length-1} onClick={()=>move(p.id,1)}><ArrowRight size={13}/></button></div>
             </div>
             <strong title={p.title}>{p.title}</strong>
             <div className="study-status">{availabilityLabel(p,column)}{column.total>0 && ` · ${column.covered}/${column.total} 段`}
-              {column.error && <button disabled={busy||!needed.length} onClick={()=>preview(p.id)}>重试此篇</button>}</div>
+              {needed.length>0 && (column.error || column.status==="partial") && <button disabled={busy} onClick={()=>preview(p.id)}>重试此篇</button>}</div>
             {column.error && <small title={column.error}>{column.error}</small>}
+            {!!column.rejected && <small>{column.rejected} 条候选引文未匹配，已排除
+              {rejected.length>0 && !needed.length && <button disabled={busy} onClick={()=>preview(p.id,true)}>重新核对引文</button>}</small>}
           </th>)}</tr></thead>
           <tbody>{s.fields.map(k=><tr key={k}><th scope="row">{k}</th>
             {rows.map(({p,column})=>{
@@ -257,12 +303,14 @@ export function StudyDesk({papers,state:s,change,model,identity,available,onSett
       </>}
       {dialog==="preview" && <>
         <p>将向 {model} 发送研究问题、维度及下列论文的编号、题名和所选原文片段。仅使用当前材料，不联网检索。已完成的片段会复用。</p>
-        <div className="study-list">{todo.map(({p,needed,column})=><details key={p.id}>
+        {recheck && <p>只重读含未匹配引文的片段，已定位的原句和你的核对记录会保留。</p>}
+        <div className="study-list">{targets.map(({p,needed,column})=><details key={p.id}>
           <summary>{p.title} · {availabilityLabel(p,column)} · {needed.length} 次请求</summary>
           {needed.map(seg=><details key={seg.index}><summary>第 {seg.index+1} 段 · {seg.blocks.length} 个阅读块</summary>
+            <p>本次提取 · {seg.fields.join("、")}</p>
             {seg.blocks.map(b=><p key={b.id}>{b.pageNumber?`第 ${b.pageNumber} 页`:"摘要"} · {b.text}</p>)}</details>)}
         </details>)}</div>
-        <p>预计 {count} 次按量计费请求，费用以服务方为准。停止后已发出的请求仍可能计费。</p>
+        <p>预计 {count} 次按量计费请求。{ceiling>count && <>若回复被截断或格式不完整，将按维度分两组补齐，总计最多 {ceiling} 次请求。</>}停止后已发出的请求仍可能计费。</p>
         <footer><button onClick={()=>setDialog(null)}>返回</button>
           {available ?<button className="study-primary" disabled={!count} onClick={()=>void run()}>确认提取</button>:<button onClick={()=>{setDialog(null);onSettings();}}>配置模型服务</button>}</footer>
       </>}
